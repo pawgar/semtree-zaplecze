@@ -331,6 +331,57 @@ function napDecode(?string $json): array {
     return is_array($d) ? $d : [];
 }
 
+/**
+ * Województwo według kodu pocztowego albo null, gdy kod go nie rozstrzyga. Kody nie pokrywają się dokładnie
+ * z granicami województw, więc wynik jest tylko podpowiedzią dla człowieka.
+ */
+function napVoivodeshipForPostalCode(string $code): ?string {
+    if (!preg_match('/^\d{2}-\d{3}$/', $code)) return null;
+    // Prefiksy dzielone między województwa: decydują trzy cyfry
+    static $split = [
+        '08' => ['mazowieckie' => '1234', 'lubelskie' => '5'],
+        '19' => ['podlaskie' => '12', 'warmińsko-mazurskie' => '345'],
+        '26' => ['świętokrzyskie' => '012', 'łódzkie' => '3', 'mazowieckie' => '456789'],
+        '27' => ['mazowieckie' => '13', 'świętokrzyskie' => '2456'],
+        '34' => ['małopolskie' => '124567', 'śląskie' => '3'],
+        '38' => ['podkarpackie' => '124567', 'małopolskie' => '3'],
+        '47' => ['opolskie' => '123', 'śląskie' => '4'],
+        '67' => ['lubuskie' => '134', 'dolnośląskie' => '2'],
+        '76' => ['zachodniopomorskie' => '01', 'pomorskie' => '2'],
+        '77' => ['pomorskie' => '123', 'wielkopolskie' => '4'],
+        '82' => ['pomorskie' => '1245', 'warmińsko-mazurskie' => '3'],
+        '89' => ['kujawsko-pomorskie' => '1245', 'wielkopolskie' => '3', 'pomorskie' => '6'],
+        '96' => ['łódzkie' => '12', 'mazowieckie' => '35'],
+    ];
+    static $ranges = [
+        'mazowieckie' => [[0, 9]], 'warmińsko-mazurskie' => [[10, 14]], 'podlaskie' => [[15, 18]], 'lubelskie' => [[20, 24]],
+        'świętokrzyskie' => [[25, 25], [28, 29]], 'małopolskie' => [[30, 33]], 'podkarpackie' => [[35, 37], [39, 39]], 'śląskie' => [[40, 44]],
+        'opolskie' => [[45, 46], [48, 49]], 'dolnośląskie' => [[50, 59]], 'wielkopolskie' => [[60, 64]], 'lubuskie' => [[65, 66], [68, 69]],
+        'zachodniopomorskie' => [[70, 75], [78, 78]], 'pomorskie' => [[80, 81], [83, 84]], 'kujawsko-pomorskie' => [[85, 88]], 'łódzkie' => [[90, 95], [97, 99]],
+    ];
+    $prefix = substr($code, 0, 2);
+    if (isset($split[$prefix])) {
+        foreach ($split[$prefix] as $v => $digits) if (str_contains($digits, $code[3])) return $v;
+        return null;
+    }
+    foreach ($ranges as $v => $list) foreach ($list as [$from, $to]) if ((int)$prefix >= $from && (int)$prefix <= $to) return $v;
+    return null;
+}
+
+/**
+ * Propozycja województwa z kodu pocztowego. Tylko dla pustego pola i tylko po zmianie kodu, żeby odrzucona nie wracała.
+ */
+function napSuggestVoivodeship(array $proposal, array $values, string $oldPostalCode): array {
+    $changed = $values['postal_code'] !== $oldPostalCode;
+    $own = ($proposal['fields']['voivodeship']['source']['type'] ?? '') === 'kod';
+    if ($own && ($changed || $values['voivodeship'] !== '')) unset($proposal['fields']['voivodeship']);
+    if ($changed && $values['voivodeship'] === '' && !isset($proposal['fields']['voivodeship'])) {
+        $v = napVoivodeshipForPostalCode($values['postal_code']);
+        if ($v) $proposal['fields']['voivodeship'] = ['value' => $v, 'source' => ['type' => 'kod', 'at' => gmdate('Y-m-d H:i:s')]];
+    }
+    return $proposal;
+}
+
 /** Usuwa z propozycji pola już zgodne z danymi. Pusta propozycja = null, chyba że $keepNotes i są w niej uwagi z pobierania. */
 function napPruneProposal(array $proposal, array $values, array $rejected = [], bool $keepNotes = false): ?array {
     foreach ($proposal['fields'] ?? [] as $f => $p) {
@@ -369,6 +420,7 @@ function napSave(int $clientId, array $input, int $version, array $user, bool $a
             $missing = napState($values)['missing'];
             if ($missing) throw new NapException('Nie można zatwierdzić. Uzupełnij: ' . implode(', ', $missing) . '.', 422);
         }
+        $proposal = napSuggestVoivodeship($proposal, $values, (string)($old['postal_code'] ?? ''));
         napWrite($clientId, $old, $values, $sources, napPruneProposal($proposal, $values, $rejected), $user, $approve);
     });
 }
@@ -407,6 +459,9 @@ function napMerge(int $clientId, array $fields, array $user, array $meta = [], b
                 $out['proposed'][] = $f;
             }
         }
+        $before = $proposal['fields']['voivodeship'] ?? null;
+        $proposal = napSuggestVoivodeship($proposal, $values, (string)($old['postal_code'] ?? ''));
+        if (isset($proposal['fields']['voivodeship']) && $proposal['fields']['voivodeship'] !== $before) $out['proposed'][] = 'voivodeship';
         if ($out['filled'] || $out['proposed'] || $meta) {
             napWrite($clientId, $old, $values, $sources, napPruneProposal($meta + $proposal, $values, [], true), $user);
         }

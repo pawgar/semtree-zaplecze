@@ -7201,7 +7201,7 @@ async function napOpenClient(id) {
 
 function napSourceHtml(src) {
     if (!src) return '';
-    const label = { www: 'ze strony', krs: 'z KRS', csv: 'z CSV', reczne: 'ręcznie' }[src.type] || src.type;
+    const label = { www: 'ze strony', krs: 'z KRS', csv: 'z CSV', reczne: 'ręcznie', kod: 'z kodu pocztowego, sprawdź' }[src.type] || src.type;
     const url = /^https?:\/\//i.test(src.url || '') ? src.url : '';
     return url ? `Źródło: <a href="${napEsc(url)}" target="_blank" rel="noopener noreferrer">${napEsc(src.type === 'krs' ? 'KRS' : url.replace(/^https?:\/\//, ''))}</a>` : 'Źródło: ' + napEsc(label + (src.by ? ' (' + src.by + ')' : ''));
 }
