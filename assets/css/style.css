@@ -618,3 +618,20 @@ html[data-bs-theme="dark"] .session-timer.is-danger { color: #ff6b7a; }
     #navbar-menu .navbar-nav { flex-wrap: wrap; }
     #navbar-menu .navbar-nav .nav-link { min-height: 2.75rem; }
 }
+
+/* ═══ NAP: tabela klient × katalog ═══ */
+.nap-links-wrap { max-height: 75vh; overflow: auto; }
+.nap-links th, .nap-links td { min-width: 118px; }
+.nap-links thead th { position: sticky; top: 0; z-index: 2; background: var(--tblr-bg-surface); }
+.nap-links th:first-child, .nap-links td:first-child {
+    position: sticky; left: 0; z-index: 1; min-width: 190px; max-width: 260px;
+    background: var(--tblr-bg-surface); border-right: 1px solid var(--tblr-border-color);
+}
+.nap-links thead th:first-child { z-index: 3; }
+.nap-links .nap-head { max-width: 130px; overflow: hidden; text-overflow: ellipsis; }
+.nap-links .nap-cell { display: flex; align-items: center; gap: 2px; }
+.nap-issues { margin: 0; padding-left: 1.1rem; }
+@media (max-width: 767.98px) {
+    .nap-links th:first-child, .nap-links td:first-child { min-width: 128px; max-width: 128px; white-space: normal; overflow-wrap: anywhere; }
+    .nap-links td:first-child .badge { max-width: 100%; white-space: normal; text-align: left; }
+}

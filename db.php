@@ -471,6 +471,14 @@ function migrateSchema(SQLite3 $db): void {
         UNIQUE(client_id, nap_site_id),
         FOREIGN KEY (nap_site_id) REFERENCES nap_sites(id)
     )');
+    // status = co widać w katalogu (draft / published / removed), job_* = ostatnie zlecenie wysłane do kolejki katalogów
+    $cols = [];
+    $res = $db->query('PRAGMA table_info(nap_entries)');
+    while ($c = $res->fetchArray(SQLITE3_ASSOC)) $cols[] = $c['name'];
+    foreach (['job_state' => 'TEXT DEFAULT NULL', 'job_action' => 'TEXT DEFAULT NULL', 'request_id' => 'TEXT DEFAULT NULL', 'sent' => 'TEXT DEFAULT NULL',
+        'live_hash' => 'TEXT DEFAULT NULL', 'sent_at' => 'DATETIME DEFAULT NULL', 'updated_by' => 'TEXT NOT NULL DEFAULT ""'] as $name => $def) {
+        if (!in_array($name, $cols, true)) $db->exec("ALTER TABLE nap_entries ADD COLUMN $name $def");
+    }
     $db->exec('CREATE INDEX IF NOT EXISTS idx_nap_entries_site ON nap_entries(nap_site_id, status)');
 
     // Startowe katalogi: raz, żeby usunięty w panelu katalog nie wracał przy następnym żądaniu

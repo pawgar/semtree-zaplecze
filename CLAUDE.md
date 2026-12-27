@@ -43,7 +43,7 @@ Powyższe pochodzą z incydentów i decyzji projektowych — nie znoś ich bez r
 /assets/img/favicon/      → Favicony (32/192/180) skopiowane z semtree.pl
 /data/                    → SQLite DB, app_key, sessions (blokowane przez .htaccess)
 /docs/                    → Dokumentacja topikowa (deploy, 2fa, auto-publish, nap, itd.)
-/tests/                   → Testy CLI (nap-test.php: php tests/nap-test.php)
+/tests/                   → Testy CLI (nap-test.php, nap-entries-test.php: php tests/<plik>)
 ```
 
 ## Routing
@@ -91,7 +91,7 @@ Singleton `getDb()` w `db.php`. Migracje w `migrateSchema()` — idempotentne (s
 | `auto_publish_category_map` | site_id, category_name, wp_category_id, wp_category_name, UNIQUE(site_id, category_name) |
 | `client_nap` | client_id (PK, FK), dane firmy do katalogów, sources (JSON: źródło pola), proposal (JSON), version, approved_by, approved_at, approved_hash |
 | `nap_sites` | id, domain UNIQUE, name, type, enabled, style_profile, company_count, http_status — katalogi firm, NIE w `sites` |
-| `nap_entries` | client_id (bez FK), nap_site_id (FK), status, description, anchor, target_url, nap_snapshot, job_id, entry_url, UNIQUE(client_id, nap_site_id) |
+| `nap_entries` | client_id (bez FK), nap_site_id (FK), status (co jest w katalogu), job_state + job_action (ostatnie zlecenie), request_id, job_id, sent, description, anchor, target_url, nap_snapshot, live_hash, entry_url, UNIQUE(client_id, nap_site_id) |
 
 ## Integracje zewnętrzne
 
@@ -105,7 +105,7 @@ Singleton `getDb()` w `db.php`. Migracje w `migrateSchema()` — idempotentne (s
 - **Mapy witryn w GSC** — `indexSitemapsSync()` raz na dobę (worker, po 7:00): stan map (`site_sitemaps`), brak mapy → zgłoszenie mapy z robots.txt, nowe zgłoszenia → ponowne zgłoszenie mapy. Zgłaszanie wymaga zakresu OAuth `webmasters` (nie `.readonly`) — po zmianie zakresu trzeba połączyć GSC ponownie w Ustawieniach
 - **IndexNow** (Bing, Yandex, Seznam, Naver, Yep, Amazon — nie Google) — `includes/indexnow.php`, wysyłka razem z paczką Rapid, tylko dla domen, na których odpowiada plik klucza (`site_indexnow`, sprawdzane raz na dobę). Plik klucza serwuje mu-plugin `wp-plugins/semtree-indexnow-key.php` — do wgrania do `wp-content/mu-plugins/` każdej strony zaplecza
 - **Telegram Bot** — raporty z CRON auto-publish
-- **Katalogi firm** — `includes/nap_catalogs.php`: odczyt tabeli `sites` z MariaDB generatora `katalogi-firm`, dostęp z `~/katalogi/.env` (ścieżka: `settings.nap_env_path`, zmienia tylko admin przez `api/nap-sites.php`). Panel tylko czyta
+- **Katalogi firm** — `includes/nap_catalogs.php`: odczyt tabeli `sites` z MariaDB generatora `katalogi-firm`, dostęp z `~/katalogi/.env` (ścieżka: `settings.nap_env_path`, zmienia tylko admin przez `api/nap-sites.php`). Jedyny zapis: `INSERT` do `jobs` w `includes/nap_entries.php` (worker katalogów publikuje w ciągu minut, więc lokalnie używaj wyłącznie lokalnej bazy)
 - **API KRS** — `includes/nap_krs.php`, bez klucza. Biała lista VAT nie jest używana (nie odpowiadała)
 
 ## CRON
@@ -142,6 +142,7 @@ razem z zakładką, ale nikt go nie wpiął w crontab — kod bez wpisu w cronta
 - **Global JS state:** `gscDashboardData`, `articles`, `bulkArticles`, `bulkSitesList`, `bulkWpDataCache`, `publishedUrls`, `articlesData`, `sitesData`. Jak `null` — kolumny/tabele ukryte.
 - **Hosting blokuje `exec()`** — strona nie może startować procesów. Długie zadania wykonuje `bin/worker.php` z crona co minutę (`includes/worker_queue.php`): „Uruchom teraz” zapisuje `settings.auto_publish_run_requested`, generowanie pojedyncze/masowe tworzy wpis w `generation_jobs`, frontend odpytuje `api/generate-job.php`. Worker zapisuje `settings.worker_heartbeat`; bez świeżego heartbeatu generowanie przechodzi na synchroniczne `api/generate-article.php` (keepalive), a „Uruchom teraz” zwraca błąd z instrukcją.
 - **NAP: o publikacji wpisu klienta decyduje wyłącznie `napClientIsReady()`** (`includes/nap.php`): komplet danych zatwierdzony przez człowieka, każda zmiana pola unieważnia zatwierdzenie. Walidacja i lista branż odpowiadają silnikowi katalogów (`engine/src/lib/clients.php`, `taxonomy.php`), zmieniaj je razem.
+- **NAP: opisy** — kontrola `napCheckDescription()` i prompt w `includes/nap_descriptions.php` opisują te same zasady, zmieniaj je razem. Pole `error` w odpowiedzi 200 `napApi()` traktuje jako błąd żądania, dlatego błąd wpisu nazywa się `entry_error`.
 - **`esc()` nie zamienia cudzysłowów** — w atrybutach HTML używaj `napEsc()`.
 - **Audyt artykułu jest automatyczny** (`includes/article_validator.php`): reguły skilla seo-blog-post-writer-v2. Zmieniając prompt, zmień też walidator, i odwrotnie.
 - **Session timer w topbarze** (`assets/js/session-timer.js`) — poll `/api/session-info.php` co 60s, tick locally 1s, warning <30min, danger pulse <5min.
@@ -152,5 +153,5 @@ razem z zakładką, ale nikt go nie wpiął w crontab — kod bez wpisu w cronta
 - `docs/AUTH-2FA.md` — cały flow 2FA, session config, lockout, escape hatchy
 - `docs/AUTO-PUBLISH.md` — content plan → queue → cron, category mapping, AI refill
 - `docs/CLI-TOOLS.md` — wszystkie skrypty w `bin/` z przykładami
-- `docs/NAP.md` — katalogi firm, dane NAP klientów, stany i blokada publikacji
+- `docs/NAP.md` — katalogi firm, dane NAP klientów, blokada publikacji, opisy, wpisy i kolejka
 - `docs/DATABASE.md` — pełna schema + migracja + query patterns

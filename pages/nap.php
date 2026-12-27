@@ -1,6 +1,6 @@
 <?php
 require_once __DIR__ . '/../includes/header.php';
-require_once __DIR__ . '/../includes/nap.php';
+require_once __DIR__ . '/../includes/nap_descriptions.php';
 $napTh = 'text-secondary small text-uppercase';
 ?>
 
@@ -10,6 +10,12 @@ $napTh = 'text-secondary small text-uppercase';
     </li>
     <li class="nav-item">
         <button class="nav-link" id="tab-nap-clients" data-bs-toggle="tab" data-bs-target="#pane-nap-clients" type="button"><i class="ti ti-id me-1"></i> Dane klientów</button>
+    </li>
+    <li class="nav-item">
+        <button class="nav-link" id="tab-nap-links" data-bs-toggle="tab" data-bs-target="#pane-nap-links" type="button"><i class="ti ti-link me-1"></i> Gdzie jest link</button>
+    </li>
+    <li class="nav-item ms-auto d-flex align-items-center">
+        <button class="btn btn-primary btn-sm" onclick="napOpenWizard()"><i class="ti ti-plus me-1"></i> Dodaj wpis</button>
     </li>
 </ul>
 
@@ -32,7 +38,7 @@ $napTh = 'text-secondary small text-uppercase';
                         <button class="btn btn-outline-primary btn-sm" id="napRefreshBtn" onclick="napRefreshSites()"><i class="ti ti-refresh me-1"></i> Odśwież statusy</button>
                     </div>
                     <div class="col-auto ms-auto">
-                        <button class="btn btn-primary btn-sm" onclick="napOpenAddSite()"><i class="ti ti-plus me-1"></i> Dodaj katalog<span class="badge bg-white text-primary ms-2" id="napNewCount" style="display:none"></span></button>
+                        <button class="btn btn-outline-primary btn-sm" onclick="napOpenAddSite()"><i class="ti ti-plus me-1"></i> Dodaj katalog<span class="badge bg-primary-lt ms-2" id="napNewCount" style="display:none"></span></button>
                     </div>
                 </div>
             </div>
@@ -106,6 +112,97 @@ $napTh = 'text-secondary small text-uppercase';
                     </tr></thead>
                     <tbody id="napClientsBody"><tr><td colspan="8" class="text-center text-secondary py-4"><div class="spinner-border spinner-border-sm me-2"></div>Ładowanie...</td></tr></tbody>
                 </table>
+            </div>
+        </div>
+    </div>
+
+    <!-- ═══ Gdzie jest link ═══ -->
+    <div class="tab-pane fade" id="pane-nap-links">
+        <div id="napLinksNotice" class="alert alert-warning mb-3" style="display:none"></div>
+        <div class="card mb-3">
+            <div class="card-body py-2">
+                <div class="row g-2 align-items-center">
+                    <div class="col-auto">
+                        <input type="search" class="form-control form-control-sm" id="napLinkSearch" placeholder="Szukaj klienta..." style="min-width:180px" oninput="napRenderLinks()" aria-label="Szukaj klienta">
+                    </div>
+                    <div class="col-auto">
+                        <select class="form-select form-select-sm" id="napLinkSiteFilter" style="min-width:180px" onchange="napRenderLinks()" aria-label="Katalog"><option value="">Wszystkie katalogi</option></select>
+                    </div>
+                    <div class="col-auto">
+                        <select class="form-select form-select-sm" id="napLinkMissingFilter" style="min-width:180px" onchange="napRenderLinks()" aria-label="Bez linku w katalogu"><option value="">Bez linku w...</option></select>
+                    </div>
+                    <div class="col-auto">
+                        <select class="form-select form-select-sm" id="napLinkStateChoice" data-ss-init="1" style="min-width:170px" onchange="napRenderLinks()" aria-label="Stan wpisu">
+                            <option value="">Każdy stan</option>
+                            <option value="jest">Mają link</option>
+                            <option value="w_trakcie">W trakcie</option>
+                            <option value="blad">Z błędem</option>
+                            <option value="nieaktualne">Nieaktualne dane</option>
+                            <option value="zaden">Bez żadnego linku</option>
+                        </select>
+                    </div>
+                    <div class="col-auto ms-auto">
+                        <div class="btn-list">
+                            <button class="btn btn-outline-primary btn-sm" id="napLinksRefresh" onclick="napRefreshLinks(true)"><i class="ti ti-refresh me-1"></i> Odśwież</button>
+                            <button class="btn btn-outline-secondary btn-sm" onclick="napExportLinks()"><i class="ti ti-download me-1"></i> Eksportuj CSV</button>
+                            <div class="dropdown">
+                                <button class="btn btn-sm btn-ghost-secondary" data-bs-toggle="dropdown" aria-expanded="false" title="Więcej"><i class="ti ti-dots-vertical"></i></button>
+                                <div class="dropdown-menu dropdown-menu-end"><button class="dropdown-item" type="button" onclick="napRebuildLinks()"><i class="ti ti-history me-2"></i>Odtwórz stan z historii katalogów</button></div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <div class="card">
+            <div class="card-header py-2 small text-secondary" id="napLinksSummary"></div>
+            <div class="table-responsive nap-links-wrap">
+                <table class="table table-vcenter card-table table-nowrap nap-links" id="napLinksTable">
+                    <thead><tr id="napLinksHead"><th class="<?= $napTh ?>">Klient</th></tr></thead>
+                    <tbody id="napLinksBody"><tr><td class="text-center text-secondary py-4"><div class="spinner-border spinner-border-sm me-2"></div>Ładowanie...</td></tr></tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Kreator wpisów -->
+<div class="modal modal-blur fade" id="napWizModal" tabindex="-1" aria-hidden="true" data-bs-backdrop="static">
+    <div class="modal-dialog modal-xl modal-dialog-scrollable modal-fullscreen-md-down">
+        <div class="modal-content">
+            <div class="modal-header"><h5 class="modal-title" id="napWizTitle">Dodaj wpis</h5><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Zamknij"></button></div>
+            <div class="modal-body">
+                <div id="napWizMsg"></div>
+                <div id="napWizPick">
+                    <div class="mb-3">
+                        <label class="form-label required" for="napWizClientSelect">Klient</label>
+                        <select class="form-select" id="napWizClientSelect" style="width:100%" onchange="napWizLoad(+this.value)"><option value="">Wybierz klienta</option></select>
+                    </div>
+                    <div id="napWizSites"></div>
+                </div>
+                <div id="napWizCards"></div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-link link-secondary" id="napWizBack" onclick="napWizShowPick()">Wróć do wyboru</button>
+                <span class="small text-secondary ms-auto" id="napWizInfo"></span>
+                <button type="button" class="btn btn-primary" id="napWizNext" onclick="napWizPrepare()">Przygotuj opisy</button>
+                <button type="button" class="btn btn-success" id="napWizPublish" onclick="napWizSend()"><i class="ti ti-send me-1"></i> <span>Publikuj zaznaczone</span></button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Jeden wpis -->
+<div class="modal modal-blur fade" id="napEntryModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-scrollable modal-fullscreen-md-down">
+        <div class="modal-content">
+            <div class="modal-header"><h5 class="modal-title" id="napEntryTitle"></h5><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Zamknij"></button></div>
+            <div class="modal-body"><div id="napEntryMsg"></div><div id="napEntryBody"></div></div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-outline-danger me-auto" id="napEntryRemove" onclick="napEntryRemove()"><i class="ti ti-trash me-1"></i> Usuń z katalogu</button>
+                <button type="button" class="btn btn-link link-secondary" data-bs-dismiss="modal">Zamknij</button>
+                <button type="button" class="btn btn-outline-primary" id="napEntryRetry" onclick="napEntryRetry()"><i class="ti ti-refresh me-1"></i> Ponów</button>
+                <button type="button" class="btn btn-success" id="napEntrySend" onclick="napEntrySend()"><i class="ti ti-send me-1"></i> Wyślij aktualizację</button>
             </div>
         </div>
     </div>
@@ -200,7 +297,7 @@ $napTh = 'text-secondary small text-uppercase';
 <script>
 const NAP_META = <?= json_encode([
     'fields' => NAP_FIELDS, 'required' => NAP_REQUIRED, 'states' => NAP_STATES, 'voivodeships' => NAP_VOIVODESHIPS,
-    'categories' => array_map(fn($c) => $c[0], napCategories()),
+    'categories' => array_map(fn($c) => $c[0], napCategories()), 'descMin' => NAP_DESC_MIN, 'descMax' => NAP_DESC_MAX,
 ], JSON_UNESCAPED_UNICODE | JSON_HEX_TAG) ?>;
 </script>
 <?php require_once __DIR__ . '/../includes/footer.php'; ?>

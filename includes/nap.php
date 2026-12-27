@@ -112,6 +112,19 @@ function napUrlValid(string $url): bool {
     return (bool)preg_match('/^([\p{L}\p{N}]([\p{L}\p{N}-]*[\p{L}\p{N}])?\.)+[\p{L}][\p{L}\p{N}-]*[\p{L}\p{N}]$/u', $p['host'] ?? '');
 }
 
+/** Czy adres prowadzi do któregoś z katalogów z listy nap_sites. Silnik odrzuca taki link (client_validate). */
+function napUrlIsCatalog(string $url): bool {
+    $host = preg_replace('/^www\./', '', mb_strtolower((string)parse_url($url, PHP_URL_HOST)));
+    $stmt = getDb()->prepare('SELECT 1 FROM nap_sites WHERE domain = :d');
+    $stmt->bindValue(':d', $host, SQLITE3_TEXT);
+    return (bool)$stmt->execute()->fetchArray();
+}
+
+/** Znacznik do uzupełnienia, np. [NOWA NAZWA]. Kopia client_has_placeholder() z silnika: taki tekst zatrzymałby build katalogu. */
+function napHasPlaceholder(string $s): bool {
+    return preg_match('/\[[A-ZĄĆĘŁŃÓŚŹŻ][A-ZĄĆĘŁŃÓŚŹŻ0-9 \-\/.:]{2,}\]/u', $s) === 1;
+}
+
 /** Formy prawne z rejestru i skróty, w których je zapisujemy. */
 function napLegalForms(): array {
     return [
@@ -157,6 +170,7 @@ function napNormalizeField(string $field, $value): array {
     $limits = ['name' => 200, 'short_name' => 200, 'legal_form' => 40, 'street' => 200, 'city' => 120, 'gmina' => 120, 'powiat' => 120, 'phone' => 40, 'email' => 200];
     if (isset($limits[$field]) && mb_strlen($v) > $limits[$field]) return [$v, NAP_FIELDS[$field] . ": maksymalnie {$limits[$field]} znaków."];
     if (preg_match('~</?[a-z!][^>]*>~i', $v)) return [$v, NAP_FIELDS[$field] . ': usuń znaczniki HTML.'];
+    if (napHasPlaceholder($v)) return [$v, NAP_FIELDS[$field] . ': usuń znacznik w nawiasie kwadratowym.'];
 
     switch ($field) {
         case 'name':
@@ -182,6 +196,7 @@ function napNormalizeField(string $field, $value): array {
             $v = mb_strtolower(preg_replace('/^(województwo|woj\.?)\s+/iu', '', $v));
             return [$v, in_array($v, NAP_VOIVODESHIPS, true) ? null : 'Nieznane województwo.'];
         case 'phone':
+            $v = preg_replace('/^\(\s*(\+\d{1,3})\s*\)/', '$1', $v);   // "(+48) 600 100 200"
             return [$v, napPhoneDigits($v) !== null ? null : 'Telefon jest nieprawidłowy. Podaj jeden numer, np. 600 100 200.'];
         case 'email':
             $v = mb_strtolower($v);
@@ -195,7 +210,8 @@ function napNormalizeField(string $field, $value): array {
             }
             return [$v, 'Nieznana branża.'];
         case 'target_url':
-            return [$v, napUrlValid($v) ? null : 'URL docelowy musi zaczynać się od http:// lub https:// i zawierać poprawną domenę.'];
+            if (!napUrlValid($v)) return [$v, 'URL docelowy musi zaczynać się od http:// lub https:// i zawierać poprawną domenę.'];
+            return [$v, napUrlIsCatalog($v) ? 'URL docelowy nie może prowadzić do katalogu firm.' : null];
     }
     return [$v, null];
 }

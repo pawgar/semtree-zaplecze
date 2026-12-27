@@ -6850,7 +6850,7 @@ function importBulkJson(input) {
     reader.readAsText(file);
 }
 
-// ══ NAP: katalogi firm i dane klientów (?page=nap) ═══════════
+// ══ NAP: katalogi firm, dane klientów i wpisy (?page=nap) ═══════════
 let napSites = [];
 let napSort = { field: 'name', asc: true };
 let napAvailable = null;      // serwisy z bazy katalogów, których nie ma w panelu; null = baza niedostępna lub nie sprawdzona
@@ -6891,8 +6891,12 @@ function napInitPage() {
     napEl('napStateChoice').innerHTML = Object.entries(states).map(([k, v]) => `<option value="${k}">${v}</option>`).join('');
     napLoadSites().then(napSync);
     napLoadClients();
-    document.querySelectorAll('#napTabs button').forEach(b => b.addEventListener('shown.bs.tab', () => history.replaceState(null, '', b.id === 'tab-nap-clients' ? '#klienci' : location.pathname + location.search)));
-    if (location.hash === '#klienci') new bootstrap.Tab(napEl('tab-nap-clients')).show();
+    napRefreshLinks();
+    const hashes = { 'tab-nap-clients': '#klienci', 'tab-nap-links': '#linki' };
+    document.querySelectorAll('#napTabs [data-bs-toggle="tab"]').forEach(b => b.addEventListener('shown.bs.tab', () => history.replaceState(null, '', hashes[b.id] || location.pathname + location.search)));
+    const start = Object.keys(hashes).find(id => hashes[id] === location.hash);
+    if (start) new bootstrap.Tab(napEl(start)).show();
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) napSchedulePoll(); });
 }
 
 // ── Katalogi ─────────────────────────────────────────────────
@@ -7114,7 +7118,7 @@ function napRenderClients() {
             <td>${napEsc(c.city) || '<span class="text-secondary">-</span>'}</td>
             <td><span ${c.state === 'niepelne' ? `title="Brakuje: ${napEsc(c.missing.join(', '))}"` : ''}>${napStateBadge(c.state)}</span>${c.proposal_count ? ` <span class="badge bg-purple-lt" title="Różnice do przejrzenia w formularzu">propozycje: ${c.proposal_count}</span>` : ''}</td>
             <td class="text-secondary small">${c.approved_at ? napEsc(c.approved_by_name) + ', ' + napEsc(formatDateLocal(c.approved_at)) : '-'}</td>
-            <td class="text-end"><button class="btn btn-sm btn-outline-primary" onclick="napOpenClient(${c.id})"><i class="ti ti-pencil me-1"></i>Dane</button></td>
+            <td class="text-end"><button class="btn btn-sm btn-outline-primary" onclick="napOpenClient(${c.id})"><i class="ti ti-pencil me-1"></i>Dane</button>${c.state === 'gotowe' ? ` <button class="btn btn-sm btn-primary" onclick="napOpenWizard(${c.id})"><i class="ti ti-plus me-1"></i>Wpis</button>` : ''}</td>
         </tr>`).join('') : `<tr><td colspan="8" class="text-center text-secondary py-4">${napClients.length ? 'Żaden klient nie pasuje do filtrów.' : 'Brak klientów. Dodaj ich w zakładce Linki.'}</td></tr>`;
     napUpdateSelection();
 }
@@ -7294,6 +7298,7 @@ async function napSaveClient(approve) {
         bootstrap.Modal.getInstance(napEl('napClientModal')).hide();
         showToast(approve ? 'Dane zatwierdzone' : 'Dane zapisane', 'success');
         napLoadClients();
+        napRefreshLinks();   // zmiana danych oznacza wpisy jako nieaktualne
     } catch (e) {
         napAlert('napClientMsg', 'danger', napEsc(e.message));
         Object.entries((e.data && e.data.errors) || {}).forEach(([f, msg]) => {
@@ -7371,6 +7376,486 @@ async function napImportRun() {
         napLoadClients();
     } catch (e) { showToast(napEsc(e.message), 'error'); }
     btn.disabled = false;
+}
+
+// ── Gdzie jest link: tabela klient × katalog ─────────────────
+let napLinks = { clients: [], sites: [], entries: [] };
+let napLinkMap = {};           // `${client}:${site}` => wpis
+let napPollTimer = null;
+let napEntryCur = null;        // wpis otwarty w oknie
+let napEntryClient = null;
+
+function napSetLinks(d) {
+    napLinks = d;
+    napLinkMap = {};
+    d.entries.forEach(e => { napLinkMap[e.client_id + ':' + e.site_id] = e; });
+    const notice = napEl('napLinksNotice');
+    notice.style.display = d.catalog_error ? '' : 'none';
+    notice.textContent = d.catalog_error ? d.catalog_error + ' Poniżej ostatni znany stan.' : '';
+    [['napLinkSiteFilter', 'Wszystkie katalogi'], ['napLinkMissingFilter', 'Bez linku w...']].forEach(([id, first]) => {
+        const sel = napEl(id);
+        const html = `<option value="">${first}</option>` + d.sites.map(s => `<option value="${s.id}" ${String(s.id) === sel.value ? 'selected' : ''}>${napEsc(s.name)}</option>`).join('');
+        if (sel.dataset.html !== html) { sel.dataset.html = html; sel.innerHTML = html; }
+    });
+    napRenderLinks();
+    napSchedulePoll();
+}
+
+/** Stan z bazy panelu i świeże wyniki z kolejki katalogów. */
+async function napRefreshLinks(manual = false) {
+    const btn = napEl('napLinksRefresh');
+    if (manual) btn.disabled = true;
+    try {
+        napSetLinks(await napApi('api/nap-entries.php', { action: 'refresh' }));
+        if (napEntryCur && napEl('napEntryModal').classList.contains('show')) napEntrySync();
+    } catch (e) {
+        if (manual || !napLinks.clients.length) {
+            napEl('napLinksNotice').style.display = '';
+            napEl('napLinksNotice').textContent = e.message;
+        }
+        napSchedulePoll();
+    }
+    if (manual) { btn.disabled = false; napLoadSites(); }
+}
+
+/** Dopóki coś jest w toku: co 10 s. Nieudana publikacja katalogu może się naprawić sama: co minutę. Ukryta karta nie pyta. */
+function napSchedulePoll() {
+    clearTimeout(napPollTimer);
+    if (document.hidden) return;
+    const busy = napLinks.entries.some(e => e.cell === 'w_trakcie');
+    const failed = napLinks.entries.some(e => e.job_state === 'build_failed');
+    if (busy || failed) napPollTimer = setTimeout(async () => { await napRefreshLinks(); if (busy && !napLinks.entries.some(e => e.cell === 'w_trakcie')) napLoadSites(); }, busy ? 10000 : 60000);
+}
+
+function napHasLink(client, site) { const e = napLinkMap[client + ':' + site]; return !!e && e.status === 'published'; }
+
+function napVisibleLinks() {
+    const q = napEl('napLinkSearch').value.toLowerCase().trim();
+    const site = +napEl('napLinkSiteFilter').value;
+    const missing = +napEl('napLinkMissingFilter').value;
+    const st = napEl('napLinkStateChoice').value;
+    const sites = napLinks.sites.filter(s => !site || s.id === site);
+    const clients = napLinks.clients.filter(c => {
+        if (q && !(c.name + ' ' + c.domain).toLowerCase().includes(q)) return false;
+        if (missing && napHasLink(c.id, missing)) return false;
+        if (!st) return true;
+        const own = sites.map(s => napLinkMap[c.id + ':' + s.id]).filter(Boolean);
+        if (st === 'zaden') return !own.some(e => e.status === 'published');
+        if (st === 'nieaktualne') return own.some(e => e.outdated.length);
+        if (st === 'jest') return own.some(e => e.status === 'published');
+        return own.some(e => e.cell === st);
+    });
+    return { sites, clients };
+}
+
+function napCellHtml(c, s) {
+    const e = napLinkMap[c.id + ':' + s.id];
+    const more = `<button class="btn btn-sm btn-ghost-secondary btn-icon" type="button" onclick="napOpenEntry(${c.id}, ${s.id})" title="Szczegóły wpisu" aria-label="Szczegóły wpisu: ${napEsc(c.name)}, ${napEsc(s.name)}"><i class="ti ti-dots-vertical"></i></button>`;
+    const url = e && /^https?:\/\//i.test(e.url || '') ? e.url : '';
+    const link = (cls, text, title) => url
+        ? `<a href="${napEsc(url)}" target="_blank" rel="noopener" class="badge bg-${cls}-lt text-decoration-none" title="${napEsc(title)}">${text} <i class="ti ti-external-link"></i></a>`
+        : `<span class="badge bg-${cls}-lt" title="${napEsc(title)}">${text}</span>`;
+    if (e && e.cell === 'w_trakcie') return `<div class="nap-cell"><span class="badge bg-blue-lt" title="${napEsc(e.label)}"><i class="ti ti-loader-2 spin d-inline-block"></i> ${e.job_action === 'remove' ? 'usuwanie' : 'w trakcie'}</span>${more}</div>`;
+    if (e && e.cell === 'blad') return `<div class="nap-cell"><button type="button" class="badge bg-red-lt border-0" onclick="napOpenEntry(${c.id}, ${s.id})" title="${napEsc(e.label + '. ' + (e.error || ''))}">błąd</button>${e.status === 'published' ? link('green', 'jest', 'Wpis jest w katalogu') : ''}${more}</div>`;
+    if (e && e.status === 'published') return `<div class="nap-cell">${e.outdated.length ? link('orange', 'nieaktualne', 'Zmieniły się: ' + e.outdated.join(', ')) : link('green', 'jest', 'Otwórz wpis')}${more}</div>`;
+    if (c.deleted || !s.enabled) return '<span class="text-secondary">-</span>';
+    return `<button class="btn btn-sm btn-ghost-primary" type="button" onclick="napOpenWizard(${c.id}, ${s.id})" aria-label="Dodaj wpis: ${napEsc(c.name)}, ${napEsc(s.name)}"><i class="ti ti-plus me-1"></i>Dodaj${e && e.cell === 'szkic' ? ' <span class="text-secondary ms-1">(szkic)</span>' : ''}</button>`;
+}
+
+function napRenderLinks() {
+    const { sites, clients } = napVisibleLinks();
+    napEl('napLinksHead').innerHTML = '<th class="text-secondary small text-uppercase">Klient</th>' + sites.map(s => `<th class="text-secondary small" title="${napEsc(s.domain)}"><div class="nap-head">${napEsc(s.name)}</div>${s.enabled ? '' : '<div class="fw-normal">wyłączony</div>'}</th>`).join('');
+    const live = napLinks.entries.filter(e => e.status === 'published').length;
+    const busy = napLinks.entries.filter(e => e.cell === 'w_trakcie').length;
+    const bad = napLinks.entries.filter(e => e.cell === 'blad').length;
+    napEl('napLinksSummary').textContent = `Klientów: ${clients.length} z ${napLinks.clients.length}. Opublikowanych wpisów: ${live}` + (busy ? `, w trakcie: ${busy}` : '') + (bad ? `, z błędem: ${bad}` : '') + '.';
+    napEl('napLinksBody').innerHTML = clients.length ? clients.map(c => {
+        const own = napLinks.entries.filter(e => e.client_id === c.id);
+        const outdated = own.filter(e => e.outdated.length).length;
+        const note = c.deleted ? '<div class="small text-secondary">usunięty z panelu</div>'
+            : c.state !== 'gotowe' ? `<div>${napStateBadge(c.state)}</div>` : '';
+        return `<tr data-id="${c.id}"><td><div class="text-truncate" title="${napEsc(c.name)}">${c.deleted ? napEsc(c.name) : `<a href="#" class="text-reset" onclick="napOpenClient(${c.id}); return false;">${napEsc(c.name)}</a>`}</div>${note}${outdated
+            ? `<button class="btn btn-sm btn-outline-warning mt-1" type="button" onclick="napUpdateAll(${c.id}, this)" title="Wyślij nowe dane do wszystkich nieaktualnych wpisów">Aktualizuj (${outdated})</button>` : ''}</td>${sites.map(s => `<td>${napCellHtml(c, s)}</td>`).join('')}</tr>`;
+    }).join('') : `<tr><td colspan="${sites.length + 1}" class="text-center text-secondary py-4">${napLinks.clients.length ? 'Żaden klient nie pasuje do filtrów.' : 'Brak klientów. Dodaj ich w zakładce Linki.'}</td></tr>`;
+}
+
+function napExportLinks() {
+    const { sites, clients } = napVisibleLinks();
+    if (!clients.length) return showToast('Nie ma czego eksportować: żaden klient nie pasuje do filtrów', 'warning');
+    const p = new URLSearchParams({ action: 'export' });
+    if (clients.length < napLinks.clients.length) p.set('clients', clients.map(c => c.id).join(','));
+    if (sites.length < napLinks.sites.length) p.set('sites', sites.map(s => s.id).join(','));
+    location.href = 'api/nap-entries.php?' + p;
+}
+
+async function napRebuildLinks() {
+    if (!confirm('Odtworzyć listę wpisów z historii zleceń w bazie katalogów? Przydaje się po przywróceniu starszej kopii bazy panelu. Niczego nie publikuje ani nie usuwa.')) return;
+    try {
+        const r = await napApi('api/nap-entries.php', { action: 'rebuild' });
+        showToast(r.added + r.fixed ? `Dopisano wpisów: ${r.added}, poprawiono: ${r.fixed}` : 'Stan się zgadza, nic nie zmieniono', 'success');
+        napRefreshLinks();
+    } catch (e) { showToast(napEsc(e.message), 'error'); }
+}
+
+/** Wyniki wysyłki wielu wpisów: krótki komunikat i lista błędów. */
+function napSendSummary(results) {
+    const n = k => results.filter(r => r.result === k).length;
+    const parts = [];
+    if (n('queued')) parts.push(`wysłano: ${n('queued')}`);
+    if (n('unchanged')) parts.push(`bez zmian: ${n('unchanged')}`);
+    if (n('error')) parts.push(`nie wysłano: ${n('error')}`);
+    const name = id => (napLinks.sites.find(s => s.id === id) || {}).name || 'Katalog ' + id;
+    return { text: parts.join(', '), errors: results.filter(r => r.result === 'error').map(r => `${name(r.site_id)}: ${r.error}`) };
+}
+
+async function napUpdateAll(clientId, btn) {
+    const c = napLinks.clients.find(x => x.id === clientId);
+    if (c.state !== 'gotowe') { showToast('Najpierw zatwierdź zmienione dane klienta', 'warning'); return napOpenClient(clientId); }
+    btn.disabled = true;
+    try {
+        const s = napSendSummary((await napApi('api/nap-entries.php', { action: 'update-all', client_id: clientId })).results);
+        showToast(napEsc('Aktualizacja: ' + (s.text || 'nie było nic do wysłania')), s.errors.length ? 'warning' : 'success');
+        if (s.errors.length) alert('Tych wpisów nie wysłano. Otwórz je z tabeli i popraw opis:\n\n' + s.errors.join('\n'));
+    } catch (e) { showToast(napEsc(e.message), 'error'); }
+    napRefreshLinks();
+}
+
+// ── Edytor opisu (kreator i okno wpisu) ──────────────────────
+function napCheckHtml(d) {
+    const c = d.check;
+    if (!c) return '<span class="text-secondary">Opis jest pusty.</span>';
+    const list = (arr, cls) => arr.length ? `<ul class="nap-issues ${cls}">${arr.map(x => `<li>${napEsc(x)}</li>`).join('')}</ul>` : '';
+    return `<div class="text-secondary">Długość: ${c.length} znaków. Największe podobieństwo do innego opisu: ${Math.round(c.similarity * 100)}%.</div>`
+        + (c.errors.length ? list(c.errors, 'text-danger') : '<div class="text-success"><i class="ti ti-check"></i> Opis przeszedł kontrolę.</div>') + list(c.warnings, 'text-secondary');
+}
+
+function napPreviewHtml(text) {
+    return napEsc(text).replace(/\[\[link\]\](.*?)\[\[\/link\]\]/s, '<span class="text-primary text-decoration-underline">$1</span>');
+}
+
+function napEditorHtml(d, key) {
+    return `<label class="form-label" for="${key}-text">Opis</label>
+        <textarea class="form-control" id="${key}-text" rows="7" oninput="napEditorInput('${key}')">${napEsc(d.description)}</textarea>
+        <div class="row g-2 mt-1">
+            <div class="col-md-6"><label class="form-label" for="${key}-link">Tekst linku w opisie</label><input type="text" class="form-control" id="${key}-link" maxlength="100" value="${napEsc(napLinkText(d.description))}" oninput="napEditorLink('${key}')" autocomplete="off"></div>
+            <div class="col-md-6"><label class="form-label" for="${key}-anchor">Tekst linku w polu „Strona internetowa”</label><input type="text" class="form-control" id="${key}-anchor" maxlength="100" value="${napEsc(d.anchor)}" oninput="napEditorInput('${key}')" autocomplete="off"></div>
+        </div>
+        <details class="mt-2"><summary class="small text-secondary">Podgląd</summary><div class="border rounded p-2 mt-1" id="${key}-preview">${napPreviewHtml(d.description)}</div></details>
+        <div class="small mt-2" id="${key}-check" aria-live="polite">${napCheckHtml(d)}</div>`;
+}
+
+function napLinkText(text) { const m = /\[\[link\]\](.*?)\[\[\/link\]\]/s.exec(text); return m ? m[1] : ''; }
+
+const napEditors = {};   // klucz => { client, site, data, timer, seq, onChange }
+
+function napEditorInput(key) {
+    const ed = napEditors[key];
+    const text = napEl(key + '-text').value;
+    if (document.activeElement !== napEl(key + '-link')) napEl(key + '-link').value = napLinkText(text);
+    napEl(key + '-preview').innerHTML = napPreviewHtml(text);
+    napEl(key + '-check').innerHTML = '<span class="text-secondary">Sprawdzam...</span>';
+    ed.data.check = null;
+    ed.dirty = true;
+    ed.onChange();
+    clearTimeout(ed.timer);
+    ed.timer = setTimeout(() => napEditorCheck(key), 700);
+}
+
+function napEditorLink(key) {
+    const t = napEl(key + '-text');
+    const v = napEl(key + '-link').value.replace(/[\[\]]/g, '');
+    if (/\[\[link\]\].*?\[\[\/link\]\]/s.test(t.value)) t.value = t.value.replace(/\[\[link\]\].*?\[\[\/link\]\]/s, () => `[[link]]${v}[[/link]]`);
+    else if (v) t.value = t.value.trimEnd() + ` [[link]]${v}[[/link]]`;
+    napEditorInput(key);
+}
+
+/** Kontrola na serwerze. Przy szkicu od razu go zapisuje. Odpowiedź na starszą wersję tekstu jest pomijana. */
+async function napEditorCheck(key) {
+    const ed = napEditors[key];
+    if (!ed) return;
+    clearTimeout(ed.timer);
+    const seq = ed.seq = (ed.seq || 0) + 1;
+    try {
+        const d = await napApi('api/nap-entries.php', { action: 'check', client_id: ed.client, site_id: ed.site, text: napEl(key + '-text').value, anchor: napEl(key + '-anchor').value });
+        if (napEditors[key] !== ed || ed.seq !== seq) return;
+        ed.data = { ...ed.data, ...d };
+        ed.dirty = false;
+        napEl(key + '-check').innerHTML = napCheckHtml(d);
+    } catch (e) {
+        if (napEditors[key] !== ed || ed.seq !== seq) return;
+        napEl(key + '-check').innerHTML = `<span class="text-danger">Nie udało się sprawdzić opisu: ${napEsc(e.message)}</span>`;
+    }
+    ed.onChange();
+}
+
+// ── Kreator „Dodaj wpis” ─────────────────────────────────────
+let napWiz = null;   // { client, entries, chosen: Set, run }
+
+async function napOpenWizard(clientId = 0, siteId = 0) {
+    napWiz = { client: null, entries: [], chosen: new Set(siteId ? [siteId] : []), run: 0 };
+    if (!napClients.length) await napLoadClients();
+    napEl('napWizClientSelect').innerHTML = '<option value="">Wybierz klienta</option>' + napClients.map(c => `<option value="${c.id}" ${c.id === clientId ? 'selected' : ''}>${napEsc(c.client_name)}${c.state === 'gotowe' ? '' : ' (' + napEsc(NAP_META.states[c.state].toLowerCase()) + ')'}</option>`).join('');
+    napAlert('napWizMsg', '', '');
+    napEl('napWizSites').innerHTML = '';
+    napWizShowPick();
+    bootstrap.Modal.getOrCreateInstance(napEl('napWizModal')).show();
+    if (clientId) napWizLoad(clientId);
+}
+
+function napWizShowPick() {
+    napWiz.run++;   // przerywa trwające generowanie
+    Object.keys(napEditors).filter(k => k.startsWith('nw')).forEach(k => { clearTimeout(napEditors[k].timer); delete napEditors[k]; });
+    napEl('napWizCards').innerHTML = '';
+    napEl('napWizPick').style.display = '';
+    napEl('napWizBack').style.display = napEl('napWizPublish').style.display = 'none';
+    napEl('napWizNext').style.display = '';
+    napEl('napWizTitle').textContent = 'Dodaj wpis';
+    if (napWiz.client) napWizLoad(napWiz.client.id); else napWizButtons();
+}
+
+async function napWizLoad(id) {
+    const wiz = napWiz;
+    if (document.activeElement) document.activeElement.blur();   // lista z wyszukiwaniem otwiera się tylko przy wejściu do pola
+    wiz.client = null;
+    napEl('napWizSites').innerHTML = '';
+    napAlert('napWizMsg', '', '');
+    napWizButtons();
+    if (!id) return;
+    try {
+        const d = await napApi('api/nap-entries.php?wizard=' + id);
+        if (napWiz !== wiz || +napEl('napWizClientSelect').value !== id) return;
+        if (!d.ready) {
+            return napAlert('napWizMsg', 'warning', `<div>Danych tego klienta nie zatwierdzono, więc nie można dodać wpisu.${d.missing.length ? ' Brakuje: ' + napEsc(d.missing.join(', ')) + '.' : ''}
+                <div class="mt-2"><button class="btn btn-sm btn-outline-primary" type="button" onclick="napWizToClient(${id})">Otwórz dane klienta</button></div></div>`);
+        }
+        wiz.client = d.client;
+        wiz.entries = d.entries;
+        wiz.chosen = new Set([...wiz.chosen].filter(s => d.entries.some(e => e.site_id === s && napWizFree(e))));
+        napWizRenderSites();
+    } catch (e) { napAlert('napWizMsg', 'danger', napEsc(e.message)); }
+}
+
+function napWizToClient(id) {
+    const m = napEl('napWizModal');
+    m.addEventListener('hidden.bs.modal', () => napOpenClient(id), { once: true });
+    bootstrap.Modal.getInstance(m).hide();
+}
+
+function napWizFree(e) { return !!e.enabled && !e.in_catalog && !e.in_flight; }
+
+function napWizRenderSites() {
+    const free = napWiz.entries.filter(napWizFree);
+    napEl('napWizSites').innerHTML = `<div class="d-flex align-items-center mb-2"><span class="form-label mb-0">Katalogi</span>
+            ${free.length ? `<label class="form-check mb-0 ms-auto"><input class="form-check-input" type="checkbox" id="napWizAll" onchange="napWizAll(this.checked)"><span class="form-check-label">Zaznacz wszystkie dostępne (${free.length})</span></label>` : ''}</div>
+        <div class="list-group">${napWiz.entries.map(e => {
+            const ok = napWizFree(e);
+            const note = !e.enabled ? 'katalog wyłączony' : e.in_flight ? 'w trakcie' : e.in_catalog ? 'klient ma już wpis' : e.description ? 'jest szkic opisu' : '';
+            return `<label class="list-group-item d-flex align-items-center gap-3 ${ok ? '' : 'disabled'}"><input class="form-check-input m-0" type="checkbox" value="${e.site_id}" ${napWiz.chosen.has(e.site_id) ? 'checked' : ''} ${ok ? '' : 'disabled'} onchange="napWizChoose(${e.site_id}, this.checked)">
+                <span>${napEsc(e.site_name)}<span class="d-block small text-secondary">${napEsc(e.domain)}</span></span>${note ? `<span class="badge bg-${e.in_catalog && !e.in_flight ? 'green' : 'secondary'}-lt ms-auto">${note}</span>` : ''}</label>`;
+        }).join('')}</div>${free.length ? '' : '<div class="text-secondary mt-2">Ten klient ma już wpisy we wszystkich dostępnych katalogach.</div>'}`;
+    napWizButtons();
+}
+
+function napWizChoose(site, on) { on ? napWiz.chosen.add(site) : napWiz.chosen.delete(site); napWizButtons(); }
+
+function napWizAll(on) {
+    napWiz.chosen = new Set(on ? napWiz.entries.filter(napWizFree).map(e => e.site_id) : []);
+    napWizRenderSites();
+}
+
+function napWizReady() {
+    return [...napWiz.chosen].filter(s => {
+        const ed = napEditors['nw' + s];
+        return ed && !ed.busy && !ed.sent && napEl(`nw${s}-on`).checked && ed.data.check && !ed.data.check.errors.length;
+    });
+}
+
+function napWizButtons() {
+    const n = napWiz.chosen.size;
+    napEl('napWizNext').disabled = !napWiz.client || !n;
+    napEl('napWizNext').textContent = n > 1 ? `Przygotuj opisy (${n})` : 'Przygotuj opis';
+    const all = napEl('napWizAll');
+    if (all) all.checked = n > 0 && n === napWiz.entries.filter(napWizFree).length;
+    const keys = [...napWiz.chosen].filter(s => napEditors['nw' + s]);
+    const ready = napWizReady().length;
+    const checked = keys.filter(s => napEl(`nw${s}-on`) && napEl(`nw${s}-on`).checked && !napEditors['nw' + s].sent);
+    const busy = keys.some(s => napEditors['nw' + s].busy);
+    napEl('napWizPublish').disabled = napWiz.sending || busy || !ready || ready !== checked.length;
+    napEl('napWizPublish').querySelector('span').textContent = `Publikuj zaznaczone (${checked.length})`;
+    napEl('napWizInfo').textContent = !keys.length ? '' : busy ? 'Piszę opisy...' : checked.length && ready < checked.length ? `Do poprawy: ${checked.length - ready}. Popraw opis albo odznacz katalog.` : '';
+}
+
+/** Karty z opisami. Istniejący szkic jest pokazywany bez ponownego generowania, brakujące powstają po kolei. */
+async function napWizPrepare() {
+    const run = ++napWiz.run;
+    const list = napWiz.entries.filter(e => napWiz.chosen.has(e.site_id));
+    napEl('napWizPick').style.display = napEl('napWizNext').style.display = 'none';
+    napEl('napWizBack').style.display = napEl('napWizPublish').style.display = '';
+    napEl('napWizTitle').textContent = 'Opisy: ' + napWiz.client.name;
+    napAlert('napWizMsg', '', '');
+    napEl('napWizCards').innerHTML = list.map(e => `<div class="card mb-3" id="nw${e.site_id}-card"><div class="card-header py-2">
+            <label class="form-check mb-0"><input class="form-check-input" type="checkbox" id="nw${e.site_id}-on" checked onchange="napWizButtons()"><span class="form-check-label"><strong>${napEsc(e.site_name)}</strong> <span class="text-secondary">${napEsc(e.domain)}</span></span></label>
+            <button class="btn btn-sm btn-outline-primary ms-auto" type="button" id="nw${e.site_id}-gen" onclick="napWizRegenerate(${e.site_id})"><i class="ti ti-sparkles me-1"></i>Napisz od nowa</button></div>
+        <div class="card-body" id="nw${e.site_id}-body"></div></div>`).join('');
+    list.forEach(e => { napWizCard(e); if (!e.description) napWizBusy(e.site_id, 'Czeka w kolejce...'); });
+    napWizButtons();
+    for (const e of list) {
+        if (e.description) continue;
+        if (napWiz.run !== run) return;
+        await napWizGenerate(e.site_id, run);
+    }
+}
+
+function napWizCard(d) {
+    const key = 'nw' + d.site_id;
+    napEditors[key] = { client: napWiz.client.id, site: d.site_id, data: d, onChange: napWizButtons };
+    napEl(key + '-body').innerHTML = napEditorHtml(d, key);
+    napEl(key + '-gen').disabled = false;
+}
+
+function napWizBusy(site, text) {
+    napEditors['nw' + site].busy = true;
+    napEl(`nw${site}-gen`).disabled = true;
+    napEl(`nw${site}-body`).innerHTML = `<div class="text-secondary"><span class="spinner-border spinner-border-sm me-2"></span>${napEsc(text)}</div>`;
+}
+
+async function napWizGenerate(site, run) {
+    const old = napEditors['nw' + site].data;
+    napWizBusy(site, 'Piszę opis...');
+    napWizButtons();
+    let d, error = '';
+    try { d = await napApi('api/nap-entries.php', { action: 'generate', client_id: napWiz.client.id, site_id: site }); }
+    catch (e) { error = e.message; }
+    if (napWiz.run !== run) return;
+    napWizCard(d || old);
+    if (error) napEl(`nw${site}-body`).insertAdjacentHTML('afterbegin', `<div class="alert alert-warning mb-3">${napEsc(error)}</div>`);
+    napWizButtons();
+}
+
+async function napWizRegenerate(site) {
+    if (napEl(`nw${site}-text`).value.trim() && !confirm('Zastąpić obecny opis nowym?')) return;
+    clearTimeout(napEditors['nw' + site].timer);
+    await napWizGenerate(site, napWiz.run);
+}
+
+async function napWizSend() {
+    const wiz = napWiz;
+    const sites = napWizReady();
+    if (!sites.length || wiz.sending) return;
+    wiz.sending = true;
+    napWizButtons();
+    napAlert('napWizMsg', '', '');
+    try {
+        const items = sites.map(s => ({ site_id: s, text: napEl(`nw${s}-text`).value, anchor: napEl(`nw${s}-anchor`).value }));
+        const r = (await napApi('api/nap-entries.php', { action: 'publish', client_id: wiz.client.id, items })).results;
+        const s = napSendSummary(r);
+        r.filter(x => x.result !== 'error').forEach(x => {
+            napEditors['nw' + x.site_id].sent = true;
+            napEl(`nw${x.site_id}-on`).disabled = napEl(`nw${x.site_id}-gen`).disabled = true;
+            napEl(`nw${x.site_id}-body`).innerHTML = '<span class="text-success"><i class="ti ti-check"></i> Wysłane. Wpis pojawi się w katalogu po kilku minutach.</span>';
+        });
+        if (s.errors.length) napAlert('napWizMsg', 'danger', `<div>Część wpisów nie została wysłana.<ul class="mb-0">${s.errors.map(e => `<li>${napEsc(e)}</li>`).join('')}</ul></div>`);
+        else {
+            bootstrap.Modal.getInstance(napEl('napWizModal')).hide();
+            showToast(napEsc('Wpisy ' + s.text + '. Pojawią się w katalogach po kilku minutach.'), 'success');
+            napEl('napLinkSearch').value = wiz.client.domain;
+            new bootstrap.Tab(napEl('tab-nap-links')).show();
+        }
+    } catch (e) {
+        napAlert('napWizMsg', 'danger', napEsc(e.message));
+        napEl('napWizMsg').scrollIntoView({ block: 'nearest' });
+    }
+    wiz.sending = false;
+    napWizButtons();
+    napRefreshLinks();
+}
+
+// ── Okno jednego wpisu: stan, aktualizacja, ponowienie, usunięcie ──
+async function napOpenEntry(clientId, siteId) {
+    try {
+        const d = await napApi(`api/nap-entries.php?client=${clientId}&site=${siteId}`);
+        napEntryClient = napLinks.clients.find(c => c.id === clientId);
+        napEntryShow(d);
+        napAlert('napEntryMsg', '', '');
+        bootstrap.Modal.getOrCreateInstance(napEl('napEntryModal')).show();
+    } catch (e) { showToast(napEsc(e.message), 'error'); }
+}
+
+function napEntryShow(d) {
+    napEntryCur = d;
+    delete napEditors.ne;
+    napEl('napEntryTitle').textContent = `${napEntryClient.name}: ${d.site_name}`;
+    const color = { jest: 'green', w_trakcie: 'blue', blad: 'red' }[d.cell] || 'secondary';
+    const url = /^https?:\/\//i.test(d.url || '') ? d.url : '';
+    const canEdit = !d.in_flight && !napEntryClient.deleted && d.in_catalog;
+    napEl('napEntryBody').innerHTML = `<div class="mb-3"><span class="badge bg-${color}-lt">${napEsc(d.label)}</span>
+            ${d.published_at ? `<span class="small text-secondary ms-2">Ostatnia publikacja: ${napEsc(formatDateLocal(d.published_at))}${d.updated_by ? ', ' + napEsc(d.updated_by) : ''}</span>` : ''}
+            ${d.in_flight && d.sent_at ? `<span class="small text-secondary ms-2">Wysłano: ${napEsc(formatDateLocal(d.sent_at))}</span>` : ''}</div>
+        ${d.entry_error ? `<div class="alert alert-danger mb-3"><div>${napEsc(d.entry_error)}${d.job_state === 'build_failed' ? '<div class="mt-1">Dane są zapisane w katalogu. Pojawią się na stronie przy następnej udanej publikacji, także bez ponawiania.</div>' : ''}</div></div>` : ''}
+        ${d.outdated.length ? `<div class="alert alert-warning mb-3">Dane klienta zmieniły się od publikacji: ${napEsc(d.outdated.join(', '))}. ${d.ready ? 'Wyślij aktualizację.' : 'Najpierw zatwierdź dane klienta.'}</div>` : ''}
+        <dl class="row mb-3">${url ? `<dt class="col-sm-3">Adres wpisu</dt><dd class="col-sm-9 text-break"><a href="${napEsc(url)}" target="_blank" rel="noopener">${napEsc(url)}</a>${d.status === 'published' ? '' : ' <span class="text-secondary">(jeszcze niewidoczny)</span>'}</dd>` : ''}
+            ${d.target_url ? `<dt class="col-sm-3">Link prowadzi do</dt><dd class="col-sm-9 text-break mb-0">${napEsc(d.target_url)}</dd>` : ''}</dl>
+        ${canEdit ? napEditorHtml(d, 'ne') : `<div class="form-label">Opis</div><div class="border rounded p-2">${napPreviewHtml(d.description) || '-'}</div>`}`;
+    if (canEdit) napEditors.ne = { client: napEntryClient.id, site: d.site_id, data: d, onChange: napEntryButtons };
+    napEntryButtons();
+}
+
+function napEntryButtons() {
+    const d = napEntryCur;
+    const ed = napEditors.ne;
+    const show = (id, on) => { napEl(id).style.display = on ? '' : 'none'; };
+    show('napEntrySend', !!ed && d.status === 'published');
+    show('napEntryRetry', ['failed', 'build_failed', 'superseded'].includes(d.job_state) && !(ed && d.status === 'published' && d.job_state === 'failed' && d.job_action === 'upsert'));
+    show('napEntryRemove', d.in_catalog && !d.in_flight);
+    const blocked = !!ed && (!d.ready || !ed.data.check || ed.data.check.errors.length > 0);
+    napEl('napEntrySend').disabled = blocked;
+    napEl('napEntryRetry').disabled = blocked && d.job_action !== 'remove';   // usunięcie nie zależy od opisu ani zatwierdzenia danych
+}
+
+/** Zmiana stanu w tle: okno odświeża się samo, chyba że ktoś właśnie edytuje opis. */
+async function napEntrySync() {
+    const d = napEntryCur;
+    const e = napLinkMap[napEntryClient.id + ':' + d.site_id];
+    if (!e || (e.job_state === d.job_state && e.status === d.status) || (napEditors.ne && !d.in_flight && napEntryEdited())) return;
+    try {
+        const fresh = await napApi(`api/nap-entries.php?client=${napEntryClient.id}&site=${d.site_id}`);
+        if (napEntryCur === d) napEntryShow(fresh);
+    } catch (err) { /* następne odświeżenie spróbuje ponownie */ }
+}
+
+function napEntryEdited() { return napEl('ne-text').value !== napEntryCur.description || napEl('ne-anchor').value !== napEntryCur.anchor; }
+
+async function napEntryAct(btnId, body) {
+    const d = napEntryCur;
+    const buttons = ['napEntrySend', 'napEntryRetry', 'napEntryRemove'];
+    buttons.forEach(id => { napEl(id).disabled = true; });
+    try {
+        const r = (await napApi('api/nap-entries.php', { ...body, client_id: napEntryClient.id })).results[0];
+        if (r.result === 'error') throw new Error(r.error);
+        await napRefreshLinks();
+        if (napEntryCur === d) napEntryShow(await napApi(`api/nap-entries.php?client=${napEntryClient.id}&site=${d.site_id}`));
+        napAlert('napEntryMsg', r.result === 'unchanged' ? 'info' : 'success', r.result === 'unchanged' ? 'Wpis w katalogu jest już taki sam, nic nie wysłano.' : 'Zlecenie wysłane. Wynik pojawi się tutaj po kilku minutach.');
+    } catch (e) {
+        napAlert('napEntryMsg', 'danger', napEsc(e.message));
+        napEl('napEntryMsg').scrollIntoView({ block: 'nearest' });
+        napRefreshLinks();
+    }
+    buttons.forEach(id => { napEl(id).disabled = false; });
+    napEntryButtons();
+}
+
+function napEntrySend() {
+    return napEntryAct('napEntrySend', { action: 'update', items: [{ site_id: napEntryCur.site_id, text: napEl('ne-text').value, anchor: napEl('ne-anchor').value }] });
+}
+
+/** Ponowienie wysyła też poprawki wpisane w oknie. */
+function napEntryRetry() {
+    return napEntryCur.job_action !== 'remove' && napEditors.ne && napEntryEdited() ? napEntrySend() : napEntryAct('napEntryRetry', { action: 'retry', site_id: napEntryCur.site_id });
+}
+
+function napEntryRemove() {
+    if (!confirm(`Usunąć wpis klienta ${napEntryClient.name} z katalogu ${napEntryCur.domain}? Strona wpisu zniknie razem z linkiem, a jej adres będzie zwracał kod 410.`)) return;
+    return napEntryAct('napEntryRemove', { action: 'remove', items: [{ site_id: napEntryCur.site_id }] });
 }
 
 document.addEventListener('DOMContentLoaded', () => { if (napEl('napSitesBody')) napInitPage(); });
