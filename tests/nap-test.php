@@ -38,6 +38,8 @@ function section(string $name): void { echo "- $name\n"; }
 $db = getDb();
 $db->enableExceptions(true);
 $user = ['id' => 1, 'name' => 'admin'];
+// Na serwerze domyślna ścieżka (~/katalogi/.env) prowadzi do produkcyjnej bazy: test wysłałby tam prawdziwe zlecenie
+$db->exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('nap_env_path', '" . SQLite3::escapeString("$tmp/brak/.env") . "')");
 $n = 0;
 $newClient = function (string $domain) use ($db): int {
     $db->exec("INSERT INTO clients (name, domain) VALUES ('" . SQLite3::escapeString($domain) . "', '" . SQLite3::escapeString($domain) . "')");

@@ -35,6 +35,8 @@ function section(string $name): void { echo "- $name\n"; }
 $db = getDb();
 $db->enableExceptions(true);
 $user = ['id' => 1, 'name' => 'admin'];
+// Na serwerze domyślna ścieżka (~/katalogi/.env) prowadzi do produkcyjnej bazy: test wysłałby tam prawdziwe zlecenie
+$db->exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('nap_env_path', '" . SQLite3::escapeString("$tmp/brak/.env") . "')");
 $nips = ['5213003700', '7740001454', '5260250274'];
 $facts = 'Zakład działa w Krakowie od 1998 roku. Wykonuje dachy skośne i płaskie, obróbki blacharskie oraz montaż rynien. Montuje okna dachowe marki Velux. Prowadzi też naprawy po wichurach. '
     . 'Pracuje dla właścicieli domów, wspólnot mieszkaniowych i firm. Zespół liczy 12 osób. Na wykonane dachy udziela 10 lat gwarancji. Dojeżdża do Skawiny, Wieliczki i Niepołomic. Pomiar i wycena odbywają się na miejscu. '
