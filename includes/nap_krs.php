@@ -31,19 +31,6 @@ function napKrsCase(string $s): string {
     }, $s);
 }
 
-function napKrsLegalForms(): array {
-    return [
-        'SPÓŁKA Z OGRANICZONĄ ODPOWIEDZIALNOŚCIĄ SPÓŁKA KOMANDYTOWA' => 'sp. z o.o. sp.k.',
-        'SPÓŁKA Z OGRANICZONĄ ODPOWIEDZIALNOŚCIĄ' => 'sp. z o.o.',
-        'SPÓŁKA KOMANDYTOWO-AKCYJNA' => 'S.K.A.',
-        'PROSTA SPÓŁKA AKCYJNA' => 'P.S.A.',
-        'SPÓŁKA AKCYJNA' => 'S.A.',
-        'SPÓŁKA KOMANDYTOWA' => 'sp.k.',
-        'SPÓŁKA JAWNA' => 'sp.j.',
-        'SPÓŁKA PARTNERSKA' => 'sp.p.',
-    ];
-}
-
 /**
  * Odpis aktualny na pola NAP. Brakujące dane = brak klucza w wyniku.
  * @return array<string,string>
@@ -60,7 +47,7 @@ function napKrsParse(array $json): array {
     $full = mb_strtoupper(preg_replace('/\s+/u', ' ', $str($p['nazwa'])));
     $short = $full;
     $suffix = '';
-    foreach (napKrsLegalForms() as $long => $abbr) {
+    foreach (napLegalForms() as $long => $abbr) {
         if (str_ends_with($short, $long)) {
             $short = rtrim(mb_substr($short, 0, -mb_strlen($long)), ' ,-–');
             $suffix = $abbr;
@@ -71,7 +58,7 @@ function napKrsParse(array $json): array {
     $out['short_name'] = trim(str_replace(['"', '„', '”'], '', $short));
     $out['name'] = trim($short . ' ' . $suffix);
     $form = mb_strtoupper($str($p['formaPrawna'] ?? ''));
-    $out['legal_form'] = napKrsLegalForms()[$form] ?? mb_strtolower($form);
+    $out['legal_form'] = napLegalForms()[$form] ?? mb_strtolower($form);
     $out['nip'] = $str($p['identyfikatory']['nip'] ?? '');
     $out['regon'] = napNormalizeField('regon', $str($p['identyfikatory']['regon'] ?? ''))[0];
 

@@ -161,6 +161,21 @@ same(['0000028860', 'Orlen S.A.', 'Orlen', 'S.A.', '7740001454', '610188201', 'C
 foreach ($p as $f => $v) same([$v, null], napNormalizeField($f, $v), "pole $f z KRS przechodzi walidację");
 $s = napKrsParse(json_decode($fx('krs-fundacja'), true));
 same(['fundacja', 'Dominikańska 19 C', 'warszawski', false, false], [$s['legal_form'], $s['street'], $s['powiat'], isset($s['pkd']), isset($s['regon'])], 'odpis fundacji, braki zostają puste');
+
+// Przypadki z próby na prawdziwych stronach klientów
+foreach (['spółka z ograniczoną odpowiedzialnością' => 'sp. z o.o.', 'Sp. z o. o.' => 'sp. z o.o.', 'SP Z O.O.' => 'sp. z o.o.', 'spółka partnerska' => 'sp.p.', 'sp. p.' => 'sp.p.',
+    'spółka z ograniczoną odpowiedzialnością spółka komandytowa' => 'sp. z o.o. sp.k.', 'sp. z o.o. sp. k.' => 'sp. z o.o. sp.k.', 'fundacja' => 'fundacja', 'jednoosobowa działalność gospodarcza' => 'jednoosobowa działalność gospodarcza'] as $in => $want) {
+    same([$want, null], napNormalizeField('legal_form', $in), "forma prawna: $in");
+}
+same(true, napFoundInText('legal_form', 'sp. z o.o.', 'Stomilex Sp. z o. o., Piastów'), 'skrót formy prawnej na stronie');
+same(true, napFoundInText('legal_form', 'sp. z o.o.', 'Spółka z ograniczoną odpowiedzialnością'), 'pełna forma prawna na stronie');
+same(false, napFoundInText('legal_form', 'sp.j.', 'Wysp jest wiele, zespół spj1 i usa'), 'forma prawna nie z fragmentu słowa');
+same(false, napFoundInText('legal_form', 'S.A.', 'Producent z USA, sale i saksofon'), 'S.A. nie z fragmentu słowa');
+same(true, napSameValue('street', 'ul. Krochmalna 58 lok. 71', 'Krochmalna 58/71'), 'ten sam adres, inny zapis lokalu');
+same(true, napSameValue('street', 'ul. Partyzantów 11a', 'Partyzantów 11A'), 'ten sam adres, inny zapis numeru');
+same(false, napSameValue('street', 'Partyzantów 11a', 'Partyzantów 11'), 'inny numer to inny adres');
+same(false, napSameValue('street', 'Ulanów 5', 'Anów 5'), 'nazwa ulicy na "ul" zostaje cała');
+same(true, napSameValue('name', 'Polz i Polz sp. p.', 'Polz i Polz sp.p.'), 'odstęp w skrócie nie jest różnicą');
 same(['Aluhit Stolarka PCV i Al', 'Plac Jana Pawła II', 'PKP w Krakowie'], array_map('napKrsCase', ['ALUHIT STOLARKA PCV I AL', 'PLAC JANA PAWŁA II', 'PKP W KRAKOWIE']), 'wielkość liter');
 $calls = [];
 $http = function ($url) use (&$calls, $fx) { $calls[] = $url; return str_contains($url, 'rejestr=P') ? [404, '{}'] : [200, $fx('krs-fundacja')]; };

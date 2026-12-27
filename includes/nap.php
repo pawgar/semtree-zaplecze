@@ -112,6 +112,33 @@ function napUrlValid(string $url): bool {
     return (bool)preg_match('/^([\p{L}\p{N}]([\p{L}\p{N}-]*[\p{L}\p{N}])?\.)+[\p{L}][\p{L}\p{N}-]*[\p{L}\p{N}]$/u', $p['host'] ?? '');
 }
 
+/** Formy prawne z rejestru i skróty, w których je zapisujemy. */
+function napLegalForms(): array {
+    return [
+        'SPÓŁKA Z OGRANICZONĄ ODPOWIEDZIALNOŚCIĄ SPÓŁKA KOMANDYTOWA' => 'sp. z o.o. sp.k.',
+        'SPÓŁKA Z OGRANICZONĄ ODPOWIEDZIALNOŚCIĄ' => 'sp. z o.o.',
+        'SPÓŁKA KOMANDYTOWO-AKCYJNA' => 'S.K.A.',
+        'PROSTA SPÓŁKA AKCYJNA' => 'P.S.A.',
+        'SPÓŁKA AKCYJNA' => 'S.A.',
+        'SPÓŁKA KOMANDYTOWA' => 'sp.k.',
+        'SPÓŁKA JAWNA' => 'sp.j.',
+        'SPÓŁKA PARTNERSKA' => 'sp.p.',
+    ];
+}
+
+/** Wzorzec skrótu formy prawnej z dowolnymi kropkami i odstępami ("sp. z o.o.", "SP Z O. O."). */
+function napLegalFormRegex(string $abbr): string {
+    return '/(?<!\p{L})' . implode('[.\s]*', preg_split('//u', preg_replace('/[.\s]/u', '', $abbr), -1, PREG_SPLIT_NO_EMPTY)) . '(?![\p{L}\p{N}])/iu';
+}
+
+/** Pełna nazwa albo dowolny zapis skrótu => skrót z napLegalForms(); inne formy bez zmian. */
+function napLegalForm(string $v): string {
+    foreach (napLegalForms() as $long => $abbr) {
+        if (mb_strtoupper($v) === $long || preg_match(napLegalFormRegex($abbr), $v, $m) && trim(str_replace($m[0], '', $v), '. ') === '') return $abbr;
+    }
+    return $v;
+}
+
 /**
  * Sprowadza wartość pola do postaci zapisywanej w bazie i sprawdza ją.
  * @return array{0:string,1:?string} [wartość, komunikat błędu]. Pusta wartość jest zawsze poprawna (kompletność ocenia napState).
@@ -125,6 +152,7 @@ function napNormalizeField(string $field, $value): array {
     }
     $v = trim(preg_replace('/[\p{Z}\p{Cc}\p{Cf}]+/u', ' ', $v));
     if ($v === '') return ['', null];
+    if ($field === 'legal_form') $v = napLegalForm($v);
 
     $limits = ['name' => 200, 'short_name' => 200, 'legal_form' => 40, 'street' => 200, 'city' => 120, 'gmina' => 120, 'powiat' => 120, 'phone' => 40, 'email' => 200];
     if (isset($limits[$field]) && mb_strlen($v) > $limits[$field]) return [$v, NAP_FIELDS[$field] . ": maksymalnie {$limits[$field]} znaków."];
@@ -180,7 +208,12 @@ function napSameValue(string $field, string $a, string $b): bool {
         return $da !== null && $da === napPhoneDigits($b);
     }
     if ($field === 'target_url') return rtrim($a, '/') === rtrim($b, '/');
-    $n = fn($s) => trim(preg_replace('/\s+/u', ' ', mb_strtolower($s)));
+    if ($field === 'street') {
+        // "ul. Krochmalna 58 lok. 71" = "Krochmalna 58/71"
+        $s = fn($x) => preg_replace(['/^ul(\.\s*|\s+)/u', '~(?<=[\d\p{L}])\s*(?:lok\.?|m\.|/)\s*(?=\d)~u', '/\s+/u'], ['', '/', ' '], trim(mb_strtolower($x)));
+        return $s($a) === $s($b);
+    }
+    $n = fn($s) => trim(preg_replace(['/\.\s+/u', '/\s+/u'], ['.', ' '], mb_strtolower($s)));
     return $n($a) === $n($b);
 }
 

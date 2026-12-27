@@ -348,6 +348,9 @@ function napFoundInText(string $field, string $value, string $text): bool {
         $compact = preg_replace('/(?<=\d)[\s\-–.()\/\x{00A0}]+(?=\d)/u', '', $text);
         return $digits !== '' && str_contains($compact, $digits);
     }
+    if ($field === 'legal_form' && ($long = array_search($value, napLegalForms(), true)) !== false) {
+        return str_contains($text, mb_strtolower($long)) || (bool)preg_match(napLegalFormRegex($value), $text);
+    }
     if ($field === 'email') return str_contains($text, mb_strtolower($value));
     preg_match_all('/[\p{L}\p{N}]+/u', mb_strtolower($value), $m);
     preg_match_all('/[\p{L}\p{N}]+/u', $text, $words);
