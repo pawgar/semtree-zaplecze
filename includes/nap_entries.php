@@ -300,12 +300,14 @@ function napApplyJob(array $e, array $job): array {
     }
     if (!empty($r['url'])) $set['entry_url'] = (string)$r['url'];
     $sent = napDecode($e['sent'] ?? null);
+    // Wpis istniał, zanim panel cokolwiek tu opublikował: przejęta karta, zwykle z importu KRS
+    if ($upsert && ($r['created'] ?? null) === false && ($e['entry_url'] ?? '') === '' && $e['status'] !== 'published') $set['adopted'] = 1;
     if ($upsert && $sent) $set['nap_snapshot'] = json_encode($sent['nap'], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     switch ($r['state'] ?? '') {
         case 'live':
             return $set + ['job_state' => 'live', 'error_message' => null] + ($upsert
                 ? ['status' => 'published', 'published_at' => gmdate('Y-m-d H:i:s'), 'live_hash' => $sent['hash'] ?? null]
-                : ['status' => 'removed', 'live_hash' => null]);
+                : ['status' => 'removed', 'live_hash' => null, 'adopted' => 0]);
         case 'build_failed':
             return $set + ['job_state' => 'build_failed', 'error_message' => trim((string)($r['build_error'] ?? '')) ?: 'Publikacja katalogu się nie udała.'];
         case 'superseded':
@@ -416,8 +418,11 @@ function napCell(array $e): array {
     return ['brak', 'Wpis usunięty'];
 }
 
-/** Klienci, katalogi i wpisy do tabeli. Klient usunięty z panelu zostaje na liście, dopóki ma wpisy w katalogach. */
-function napCoverage(): array {
+/**
+ * Klienci, katalogi i wpisy do tabeli. Klient usunięty z panelu zostaje na liście, dopóki ma wpisy w katalogach.
+ * @param ?array $cards wynik napCardsWithoutLink(); null = nie udało się sprawdzić
+ */
+function napCoverage(?array $cards = null): array {
     $rows = [];
     $clients = [];
     foreach (napClientList() as $c) {
@@ -435,18 +440,23 @@ function napCoverage(): array {
             $snap = $snap['nap'] ?? $snap;
             $clients[$cid] = ['id' => $cid, 'name' => $snap['name'] ?? "Klient $cid", 'domain' => napTargetHost($snap), 'state' => 'brak', 'deleted' => true];
         }
+        if (napInCatalog($e) || $cell === 'w_trakcie' || $cell === 'blad') unset($cards[$cid][(int)$e['nap_site_id']]);
         $entries[] = ['client_id' => $cid, 'site_id' => (int)$e['nap_site_id'], 'cell' => $cell, 'label' => $label, 'status' => $e['status'], 'in_catalog' => napInCatalog($e), 'job_state' => $e['job_state'], 'job_action' => $e['job_action'],
             'url' => $e['entry_url'], 'anchor' => $e['anchor'], 'link_anchor' => napDescriptionAnchor($e['description']), 'target_url' => $e['target_url'], 'error' => $e['error_message'],
             'outdated' => $e['status'] === 'published' && !napInFlight($e) ? napOutdatedFields($e, $rows[$cid] ?? null) : [],
             'published_at' => $e['published_at'], 'sent_at' => $e['sent_at'], 'updated_by' => $e['updated_by']];
     }
     $sites = array_map(fn($s) => ['id' => (int)$s['id'], 'name' => $s['name'], 'domain' => $s['domain'], 'enabled' => (int)$s['enabled']], napSiteList());
-    return ['clients' => array_values($clients), 'sites' => $sites, 'entries' => $entries];
+    $list = [];
+    foreach ($cards ?? [] as $cid => $bySite) foreach ($bySite as $sid => $url) $list[] = ['client_id' => $cid, 'site_id' => $sid, 'url' => $url];
+    return ['clients' => array_values($clients), 'sites' => $sites, 'entries' => $entries, 'cards' => $list, 'cards_checked' => $cards !== null];
 }
 
 /** Eksport: jeden wiersz na parę klient i katalog. Puste filtry = wszystko. */
-function napCoverageCsv(array $clientIds = [], array $siteIds = []): string {
-    $d = napCoverage();
+function napCoverageCsv(array $clientIds = [], array $siteIds = [], ?array $cards = null): string {
+    $d = napCoverage($cards);
+    $card = [];
+    foreach ($d['cards'] as $c) $card[$c['client_id']][$c['site_id']] = $c['url'];
     $map = [];
     foreach ($d['entries'] as $e) $map[$e['client_id']][$e['site_id']] = $e;
     $names = ['brak' => 'brak', 'szkic' => 'brak (szkic)', 'w_trakcie' => 'w trakcie', 'blad' => 'błąd', 'jest' => 'jest'];
@@ -459,8 +469,11 @@ function napCoverageCsv(array $clientIds = [], array $siteIds = []): string {
             if ($siteIds && !in_array($s['id'], $siteIds, true)) continue;
             $e = $map[$c['id']][$s['id']] ?? null;
             $live = $e && $e['status'] === 'published';
-            $line = [$c['id'], $c['name'] . ($c['deleted'] ? ' (usunięty z panelu)' : ''), $c['domain'], $s['domain'], $names[$e['cell'] ?? 'brak'], $live ? 'tak' : 'nie', $e && $e['outdated'] ? 'tak' : '',
-                $live ? $e['url'] : '', $live ? $e['target_url'] : '', $live ? $e['link_anchor'] : '', $live ? $e['anchor'] : '', $live ? $e['published_at'] : '', $e['error'] ?? ''];
+            $bare = $card[$c['id']][$s['id']] ?? null;
+            $note = $e['error'] ?? '';
+            if ($note === '' && !$d['cards_checked'] && in_array($e['cell'] ?? 'brak', ['brak', 'szkic'], true)) $note = 'Nie sprawdzono, czy jest karta bez linku: baza katalogów niedostępna';
+            $line = [$c['id'], $c['name'] . ($c['deleted'] ? ' (usunięty z panelu)' : ''), $c['domain'], $s['domain'], $bare !== null ? 'jest karta bez linku' : $names[$e['cell'] ?? 'brak'], $live ? 'tak' : 'nie', $e && $e['outdated'] ? 'tak' : '',
+                $live ? $e['url'] : (string)$bare, $live ? $e['target_url'] : '', $live ? $e['link_anchor'] : '', $live ? $e['anchor'] : '', $live ? $e['published_at'] : '', $note];
             fputcsv($h, array_map(fn($v) => napCsvCell((string)$v), $line), ';', '"', '');
         }
     }

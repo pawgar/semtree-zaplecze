@@ -86,6 +86,16 @@ Zapis idzie do dwóch baz bez wspólnej transakcji: SQLite `sending` z losowym `
 
 Wpis jest **nieaktualny**, gdy dane klienta różnią się od kopii z publikacji (`nap_snapshot`). Zmiana samych faktów się nie liczy, bo katalog ich nie dostaje. „Aktualizuj” przy kliencie wysyła wszystkie nieaktualne wpisy z dotychczasowymi opisami i podmienia w linkach starą nazwę lub domenę.
 
+### Karta z importu KRS, bez linku
+
+Firma klienta może już być w katalogu z importu KRS. `napCardsWithoutLink()` wykrywa takie karty kilkoma zapytaniami dla wszystkich klientów naraz (`companies`, `placements`, `client_links`, `page_state`). Dopasowanie jest takie jak w `client_find_company()` silnika: po NIP, a gdy nikt nie ma tego NIP, po KRS firmy zapisanej bez NIP. Zmieniając jedną stronę, zmień drugą. Karta z linkiem i karta innego klienta nie są oznaczane.
+
+W tabeli to stan „karta bez linku”; nie liczy się jako link. „Przejmij i dodaj link” otwiera zwykły kreator, a silnik zachowuje adres karty. Adres pochodzi z `placements.path` albo z listy zbudowanych stron, jeśli pasuje dokładnie jedna; w innym razie odnośnika nie ma. Gdy baza nie odpowiada, widok, kreator i CSV mówią, że kart nie sprawdzono.
+
+`nap_entries.adopted = 1` oznacza wpis, który istniał przed pierwszą publikacją z panelu (`created: false` w wyniku zadania). Usunięcie kasuje wtedy całą kartę (410) i nie przywraca wersji z importu, o czym mówi potwierdzenie.
+
+Dane firmy są w silniku wspólne: dodanie wpisu w innym katalogu zmienia też nazwę, adres i telefon na istniejącej karcie z KRS, ale linku jej nie daje.
+
 Stany odświeża otwarta zakładka (co 10 s, gdy coś jest w toku). Nie ma do tego crona.
 
 ## Katalogi
@@ -94,6 +104,6 @@ Lista jest w `nap_sites`, **nie w `sites`**: tamtą tabelę kilkanaście miejsc 
 
 Dodanie kolejnego nie wymaga zmian w kodzie: po pierwszym buildzie generator rejestruje serwis w swojej tabeli `sites`, a „Dodaj katalog” proponuje go do dodania. Użytkownik podaje profil stylu opisów.
 
-Dostęp do bazy katalogów: plik `.env` generatora (`DB_DSN`, `DB_USER`, `DB_PASS`), domyślnie `~/katalogi/.env`. Inną ścieżkę ustawia administrator w oknie „Dodaj katalog” (`settings.nap_env_path`). Panel czyta `sites` i `jobs`, a zapisuje wyłącznie `INSERT` do `jobs`. Gdy baza nie odpowiada, zakładka pokazuje komunikat i działa dalej. Liczba firm pochodzi z kolumny `sites.companies_count` (migracja 004 silnika); bez niej widać „-”.
+Dostęp do bazy katalogów: plik `.env` generatora (`DB_DSN`, `DB_USER`, `DB_PASS`), domyślnie `~/katalogi/.env`. Inną ścieżkę ustawia administrator w oknie „Dodaj katalog” (`settings.nap_env_path`). Panel czyta `sites`, `jobs`, `companies`, `placements`, `client_links` i `page_state`, a zapisuje wyłącznie `INSERT` do `jobs`. Gdy baza nie odpowiada, zakładka pokazuje komunikat i działa dalej. Liczba firm pochodzi z kolumny `sites.companies_count` (migracja 004 silnika); bez niej widać „-”.
 
 Usunięcie klienta z panelu kasuje jego dane NAP, ale zostawia `nap_entries`: wpis w katalogu nadal istnieje i trzeba go usunąć świadomie. Katalogu z wpisami nie da się usunąć, można go wyłączyć.

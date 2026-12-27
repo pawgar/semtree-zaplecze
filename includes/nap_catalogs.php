@@ -83,6 +83,63 @@ function napRemoteSites(): array {
     return $out;
 }
 
+/**
+ * Karty klientów, które są w katalogach bez linku, zwykle z importu KRS. Dopasowanie jak client_find_company() w silniku:
+ * po NIP, a gdy żadna firma nie ma tego NIP, po KRS firmy zapisanej bez NIP. Kilka zapytań na wszystkich klientów naraz.
+ * SELECT *, bo client_ref i path doszły dopiero z migracją 004 silnika.
+ * @param array $rows wiersze z client_id, nip, krs
+ * @return array [client_id => [id katalogu w panelu => adres karty albo '']]
+ */
+function napCardsWithoutLink(array $rows, ?PDO $pdo = null): array {
+    $pdo ??= napCatalogDb();
+    $in = function (string $sql, array $vals) use ($pdo): array {
+        $out = [];
+        foreach (array_chunk(array_values(array_unique($vals)), 300) as $part) {
+            $q = $pdo->prepare($sql . ' (' . implode(',', array_fill(0, count($part), '?')) . ')');
+            $q->execute($part);
+            array_push($out, ...$q->fetchAll(PDO::FETCH_ASSOC));
+        }
+        return $out;
+    };
+    $local = [];
+    foreach (napSiteList() as $s) $local[$s['domain']] = (int)$s['id'];
+    try {
+        $byNip = array_column($in('SELECT * FROM companies WHERE nip IN', array_filter(array_column($rows, 'nip'))), null, 'nip');
+        $byKrs = array_column($in('SELECT * FROM companies WHERE nip IS NULL AND krs IN', array_filter(array_column($rows, 'krs'))), null, 'krs');
+        $clients = [];   // id firmy => klienci
+        $companies = [];
+        foreach ($rows as $r) {
+            $co = $byNip[$r['nip'] ?? ''] ?? $byKrs[$r['krs'] ?? ''] ?? null;
+            if (!$co || (($co['client_ref'] ?? null) !== null && (string)$co['client_ref'] !== (string)$r['client_id'])) continue;   // firma innego klienta
+            $clients[(int)$co['id']][] = (int)$r['client_id'];
+            $companies[(int)$co['id']] = $co;
+        }
+        if (!$clients) return [];
+        $cards = $in("SELECT * FROM placements WHERE status = 'published' AND company_id IN", array_keys($clients));
+        if (!$cards) return [];
+        $linked = array_flip(array_column($in('SELECT placement_id FROM client_links WHERE placement_id IN', array_column($cards, 'id')), 'placement_id'));
+        $domains = $pdo->query('SELECT id, domain FROM sites')->fetchAll(PDO::FETCH_KEY_PAIR);
+        // Karta z importu nie ma zapisanego adresu. Podaje go lista zbudowanych stron, o ile pasuje dokładnie jedna
+        $find = $pdo->prepare('SELECT path FROM page_state WHERE site_id = ? AND (path LIKE ? OR path LIKE ?) LIMIT 2');
+        $out = [];
+        foreach ($cards as $c) {
+            $domain = strtolower((string)($domains[$c['site_id']] ?? ''));
+            if (isset($linked[$c['id']]) || !isset($local[$domain])) continue;
+            $path = (string)($c['path'] ?? '');
+            if ($path === '' && preg_match('/^[a-z0-9-]+$/', (string)$c['slug'])) {
+                $find->execute([$c['site_id'], '%/' . $c['slug'] . '/', '%/' . $c['slug'] . '-' . ($companies[(int)$c['company_id']]['nip'] ?? 'x') . '/']);
+                $found = $find->fetchAll(PDO::FETCH_COLUMN);
+                if (count($found) === 1) $path = $found[0];
+            }
+            foreach ($clients[(int)$c['company_id']] as $cid) $out[$cid][$local[$domain]] = str_starts_with($path, '/') ? "https://$domain$path" : '';
+        }
+        return $out;
+    } catch (PDOException $e) {
+        error_log('NAP: odczyt kart firm, kod ' . $e->getCode());
+        throw new NapCatalogDbException('Nie udało się odczytać kart firm z bazy katalogów. Spróbuj ponownie za chwilę.');
+    }
+}
+
 /** Katalogi panelu z liczbą opublikowanych linków klientów. */
 function napSiteList(): array {
     $res = getDb()->query("SELECT s.*, COUNT(e.id) AS link_count, GROUP_CONCAT(e.client_id) AS linked_client_ids

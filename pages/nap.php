@@ -138,6 +138,7 @@ $napTh = 'text-secondary small text-uppercase';
                             <option value="w_trakcie">W trakcie</option>
                             <option value="blad">Z błędem</option>
                             <option value="nieaktualne">Nieaktualne dane</option>
+                            <option value="karta">Karta bez linku</option>
                             <option value="zaden">Bez żadnego linku</option>
                         </select>
                     </div>

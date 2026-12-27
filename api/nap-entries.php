@@ -26,10 +26,17 @@ function napEntryJson(int $clientId, int $siteId, ?string $text = null, ?string 
         'in_catalog' => napInCatalog($e), 'in_flight' => napInFlight($e), 'status' => $e['status'] ?? null, 'job_state' => $e['job_state'] ?? null, 'job_action' => $e['job_action'] ?? null,
         'description' => $text, 'anchor' => $anchor, 'check' => $row && $text !== '' ? napCheckDescription($text, $anchor, $row, napOtherDescriptions($clientId, $siteId)) : null,
         'url' => $e['entry_url'] ?? null, 'entry_error' => $e['error_message'] ?? null, 'target_url' => $e['target_url'] ?? '', 'outdated' => $e && $e['status'] === 'published' ? napOutdatedFields($e, $row) : [],
-        'published_at' => $e['published_at'] ?? null, 'sent_at' => $e['sent_at'] ?? null, 'updated_by' => $e['updated_by'] ?? '',
+        'published_at' => $e['published_at'] ?? null, 'adopted' => (int)($e['adopted'] ?? 0), 'sent_at' => $e['sent_at'] ?? null, 'updated_by' => $e['updated_by'] ?? '',
         'suggested_link' => $row ? napDefaultAnchors($row, napRotation($clientId, $siteId))[0] : ''];
 }
 
+/** Karty bez linku. null i komunikat, gdy baza katalogów nie odpowiada. */
+function napCardsOrNull(array $rows, string &$error): ?array {
+    if ($error !== '') return null;   // przed chwilą nie odpowiedziała, drugie czekanie nic nie da
+    try { return napCardsWithoutLink($rows); } catch (NapCatalogDbException $e) { $error = $e->getMessage(); return null; }
+}
+
+$error = '';
 $ids = fn(string $k): array => array_map('intval', array_filter(explode(',', (string)($_GET[$k] ?? '')), 'ctype_digit'));
 
 try {
@@ -37,12 +44,16 @@ try {
         if (($_GET['action'] ?? '') === 'export') {
             header('Content-Type: text/csv; charset=utf-8');
             header('Content-Disposition: attachment; filename="nap-linki-' . date('Y-m-d') . '.csv"');
-            echo napCoverageCsv($ids('clients'), $ids('sites'));
+            echo napCoverageCsv($ids('clients'), $ids('sites'), napCardsOrNull(napClientList(), $error));
         } elseif (isset($_GET['wizard'])) {
             $id = (int)$_GET['wizard'];
             $client = napClient($id);
             $entries = array_map(fn($s) => napEntryJson($id, (int)$s['id']), napSiteList());
-            echo json_encode(['client' => $client, 'ready' => napClientIsReady($id), 'missing' => napState(napRow($id))['missing'], 'facts_length' => mb_strlen((string)(napRow($id)['facts'] ?? '')), 'entries' => $entries]);
+            $row = napRow($id);
+            $cards = $row ? napCardsOrNull([$row], $error) : [];
+            foreach ($entries as &$e) $e['card'] = !$e['in_catalog'] && !$e['in_flight'] ? $cards[$id][$e['site_id']] ?? null : null;
+            unset($e);
+            echo json_encode(['client' => $client, 'cards_checked' => $cards !== null, 'ready' => napClientIsReady($id), 'missing' => napState(napRow($id))['missing'], 'facts_length' => mb_strlen((string)(napRow($id)['facts'] ?? '')), 'entries' => $entries]);
         } elseif (isset($_GET['client'], $_GET['site'])) {
             echo json_encode(napEntryJson((int)$_GET['client'], (int)$_GET['site']) + ['ready' => napClientIsReady((int)$_GET['client'])]);
         } else {
@@ -59,9 +70,9 @@ try {
     switch ($in['action'] ?? '') {
         case 'refresh':
             // Baza katalogów niedostępna: zapisane stany i tak są zwracane, z komunikatem
-            $error = '';
             try { napRefreshEntries(); } catch (NapCatalogDbException $e) { $error = $e->getMessage(); }
-            echo json_encode(napCoverage() + ['catalog_error' => $error]);
+            $cards = napCardsOrNull(napClientList(), $error);
+            echo json_encode(napCoverage($cards) + ['catalog_error' => $error]);
             break;
         case 'generate':
             napGenerateEntry($client, $site, $user);

@@ -630,6 +630,7 @@ html[data-bs-theme="dark"] .session-timer.is-danger { color: #ff6b7a; }
 .nap-links thead th:first-child { z-index: 3; }
 .nap-links .nap-head { max-width: 130px; overflow: hidden; text-overflow: ellipsis; }
 .nap-links .nap-cell { display: flex; align-items: center; gap: 2px; }
+.nap-links .nap-card-free { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
 .nap-issues { margin: 0; padding-left: 1.1rem; }
 @media (max-width: 767.98px) {
     .nap-links th:first-child, .nap-links td:first-child { min-width: 128px; max-width: 128px; white-space: normal; overflow-wrap: anywhere; }

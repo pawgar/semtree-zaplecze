@@ -62,7 +62,7 @@ $errors = fn(string $t, string $a = 'dachy-krakow.pl', array $o = [], ?array $r 
 
 section('migracja');
 $cols = function () use ($db) { $r = $db->query('PRAGMA table_info(nap_entries)'); $o = []; while ($c = $r->fetchArray(SQLITE3_ASSOC)) $o[] = $c['name']; return $o; };
-$new = ['job_state', 'job_action', 'request_id', 'sent', 'live_hash', 'sent_at', 'updated_by'];
+$new = ['job_state', 'job_action', 'request_id', 'sent', 'live_hash', 'sent_at', 'updated_by', 'adopted'];
 same([], array_diff($new, $cols()), 'świeża baza ma kolumny etapu 3');
 $db->exec('DROP TABLE nap_entries');
 $db->exec('CREATE TABLE nap_entries (id INTEGER PRIMARY KEY AUTOINCREMENT, client_id INTEGER NOT NULL, nap_site_id INTEGER NOT NULL, status TEXT NOT NULL DEFAULT "draft", description TEXT NOT NULL DEFAULT "", anchor TEXT NOT NULL DEFAULT "",
@@ -307,6 +307,67 @@ same(['added' => 0, 'fixed' => 0], napRebuildEntries($pdo), 'powtórka nic nie z
 $db->exec("UPDATE nap_entries SET job_id = 1, status = 'draft', job_state = NULL WHERE nap_site_id = 1");
 same(['added' => 0, 'fixed' => 1], napRebuildEntries($pdo), 'wiersz ze starszej kopii bazy jest poprawiony');
 same($was, $dump(), 'i zgodny z historią');
+
+section('karty z KRS bez linku');
+$pdo->exec("CREATE TABLE companies (id INTEGER PRIMARY KEY, source TEXT, client_ref TEXT, nip TEXT, krs TEXT); CREATE TABLE placements (id INTEGER PRIMARY KEY, company_id INT, site_id INT, slug TEXT, path TEXT, status TEXT);
+    CREATE TABLE client_links (placement_id INT); CREATE TABLE page_state (site_id INT, path TEXT)");
+$pdo->exec("INSERT INTO companies VALUES (1, 'krs', NULL, '{$nips[0]}', '0000000001'), (2, 'krs', NULL, NULL, '0000000002'), (3, 'krs', NULL, '1111111111', '0000000003')");
+$pdo->exec("INSERT INTO placements VALUES (1, 1, 41, 'dachy', NULL, 'published'), (2, 2, 42, 'blacha', NULL, 'published'), (3, 1, 43, 'dachy', NULL, 'removed'), (4, 3, 41, 'obca', NULL, 'published'), (5, 1, 44, 'dachy', '/stala/dachy/', 'published')");
+$pdo->exec("INSERT INTO page_state VALUES (41, '/krakow/dachy/'), (41, '/inne-dachy/'), (42, '/a/blacha/'), (42, '/b/blacha/')");
+$cl = fn(int $id, string $nip, string $krs) => ['client_id' => $id, 'nip' => $nip, 'krs' => $krs];
+$find = fn(array ...$rows) => napCardsWithoutLink($rows, $pdo);
+$site = fn(int $remote) => napSite($remote - 40)['domain'];
+same([$A => [1 => "https://{$site(41)}/krakow/dachy/", 4 => "https://{$site(44)}/stala/dachy/"]], $find($cl($A, $nips[0], '')), 'po NIP, z adresem; usunięta karta się nie liczy');
+same([$B => [2 => '']], $find($cl($B, $nips[1], '0000000002')), 'po KRS, gdy firma nie ma NIP; niejednoznaczny adres nie jest podawany');
+same([], $find($cl($C, $nips[2], '')), 'brak dopasowania');
+same([], $find($cl($C, $nips[2], '0000000003')), 'KRS firmy z innym NIP nie jest dopasowaniem');
+same([], $find($cl($C, '', '')), 'klient bez NIP i KRS');
+same([$A, $B], array_keys($find($cl($A, $nips[0], ''), $cl($B, $nips[1], '0000000002'), $cl($C, $nips[2], ''))), 'wielu klientów naraz');
+$pdo->exec('INSERT INTO client_links VALUES (5)');
+same([1], array_keys($find($cl($A, $nips[0], ''))[$A]), 'karta z linkiem nie jest kartą bez linku');
+$pdo->exec("UPDATE companies SET client_ref = '777' WHERE id = 1");
+same([], $find($cl($A, $nips[0], '')), 'karta innego klienta nie jest do przejęcia');
+$pdo->exec("UPDATE companies SET client_ref = '$A' WHERE id = 1");
+same(1, count($find($cl($A, $nips[0], ''))), 'własna stara karta jest');
+$bare = new PDO('sqlite::memory:', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+fails('NapCatalogDbException', fn() => napCardsWithoutLink([$cl($A, $nips[0], '')], $bare), 'błąd odczytu daje komunikat');
+
+$db->exec('DELETE FROM nap_entries');
+$pdo->exec('CREATE TABLE old AS SELECT * FROM jobs; DELETE FROM jobs');
+$cards = [$A => [1 => 'https://k.pl/x/'], $B => [2 => '']];
+$d = napCoverage($cards);
+same([[$A, 1, 'https://k.pl/x/'], [$B, 2, '']], array_map('array_values', $d['cards']), 'karty w widoku');
+$csv = napCoverageCsv([], [], $cards);
+same(2, substr_count($csv, ';"jest karta bez linku";nie;'), 'CSV: osobny stan, nie liczy się jako link');
+ok(str_contains($csv, 'https://k.pl/x/') && !str_contains($csv, 'Nie sprawdzono'), 'CSV: adres karty');
+ok(!napCoverage()['cards_checked'] && str_contains(napCoverageCsv(), 'Nie sprawdzono'), 'bez bazy katalogów widok i CSV mówią, że kart nie sprawdzono');
+fails('NapException', fn() => $send($C, 1, $t1), 'przejęcie karty też wymaga zatwierdzonych danych');
+$tA = str_replace('dachy-krakow.pl', 'lesniak-dachy.pl', $t2);
+$r = $send($A, 1, $tA, 'upsert', false, 'lesniak-dachy.pl');
+same('queued', $r['result'], 'przejęcie to zwykłe dodanie wpisu: ' . ($r['error'] ?? ''));
+same([$B], array_column(napCoverage($cards)['cards'], 'client_id'), 'w trakcie przejmowania karta nie jest już oznaczona jako wolna');
+$finish($r['job_id'], 'saved', ['created' => false, 'converted_from_krs' => true]);
+napRefreshEntries($pdo);
+$finish($r['job_id'], 'live', ['created' => false, 'converted_from_krs' => true]);
+napRefreshEntries($pdo);
+same(['published', 1], [napEntry($A, 1)['status'], napEntry($A, 1)['adopted']], 'przejęty wpis jest zapamiętany');
+$r = $send($A, 2, $t1, 'upsert', false, 'lesniak-dachy.pl');
+$finish($r['job_id'], 'build_failed', ['created' => true, 'converted_from_krs' => true]);
+napRefreshEntries($pdo);
+$r = $send($A, 2, null, 'upsert', true);
+$finish($r['job_id'], 'live', ['created' => false]);
+napRefreshEntries($pdo);
+same(0, napEntry($A, 2)['adopted'], 'nowa karta firmy z KRS i ponowienie po błędzie to nie przejęcie');
+$db->exec('DELETE FROM nap_entries');
+napRebuildEntries($pdo);
+same([1, 0], [napEntry($A, 1)['adopted'], napEntry($A, 2)['adopted']], 'odtworzenie z historii zachowuje oznaczenie');
+$r = $send($A, 1, null, 'remove');
+$finish($r['job_id'], 'live');
+napRefreshEntries($pdo);
+same(0, napEntry($A, 1)['adopted'], 'po usunięciu oznaczenie znika');
+$db->exec('DELETE FROM nap_entries');
+$pdo->exec('DELETE FROM jobs; INSERT INTO jobs SELECT * FROM old');
+napRebuildEntries($pdo);
 
 section('widok i eksport');
 napSaveDraft($A, 3, 'szkic', 'x', $user);

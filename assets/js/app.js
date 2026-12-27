@@ -7379,7 +7379,8 @@ async function napImportRun() {
 }
 
 // ── Gdzie jest link: tabela klient × katalog ─────────────────
-let napLinks = { clients: [], sites: [], entries: [] };
+let napLinks = { clients: [], sites: [], entries: [], cards: [] };
+let napCardMap = {};           // `${client}:${site}` => adres karty bez linku ('' = nieznany)
 let napLinkMap = {};           // `${client}:${site}` => wpis
 let napPollTimer = null;
 let napEntryCur = null;        // wpis otwarty w oknie
@@ -7389,9 +7390,11 @@ function napSetLinks(d) {
     napLinks = d;
     napLinkMap = {};
     d.entries.forEach(e => { napLinkMap[e.client_id + ':' + e.site_id] = e; });
+    napCardMap = {};
+    d.cards.forEach(c => { napCardMap[c.client_id + ':' + c.site_id] = c.url; });
     const notice = napEl('napLinksNotice');
     notice.style.display = d.catalog_error ? '' : 'none';
-    notice.textContent = d.catalog_error ? d.catalog_error + ' Poniżej ostatni znany stan.' : '';
+    notice.textContent = d.catalog_error ? d.catalog_error + ' Poniżej ostatni znany stan.' + (d.cards_checked ? '' : ' Karty bez linku nie są teraz oznaczone.') : '';
     [['napLinkSiteFilter', 'Wszystkie katalogi'], ['napLinkMissingFilter', 'Bez linku w...']].forEach(([id, first]) => {
         const sel = napEl(id);
         const html = `<option value="">${first}</option>` + d.sites.map(s => `<option value="${s.id}" ${String(s.id) === sel.value ? 'selected' : ''}>${napEsc(s.name)}</option>`).join('');
@@ -7439,6 +7442,7 @@ function napVisibleLinks() {
         if (q && !(c.name + ' ' + c.domain).toLowerCase().includes(q)) return false;
         if (missing && napHasLink(c.id, missing)) return false;
         if (!st) return true;
+        if (st === 'karta') return sites.some(s => (c.id + ':' + s.id) in napCardMap);
         const own = sites.map(s => napLinkMap[c.id + ':' + s.id]).filter(Boolean);
         if (st === 'zaden') return !own.some(e => e.status === 'published');
         if (st === 'nieaktualne') return own.some(e => e.outdated.length);
@@ -7458,6 +7462,12 @@ function napCellHtml(c, s) {
     if (e && e.cell === 'w_trakcie') return `<div class="nap-cell"><span class="badge bg-blue-lt" title="${napEsc(e.label)}"><i class="ti ti-loader-2 spin d-inline-block"></i> ${e.job_action === 'remove' ? 'usuwanie' : 'w trakcie'}</span>${more}</div>`;
     if (e && e.cell === 'blad') return `<div class="nap-cell"><button type="button" class="badge bg-red-lt border-0" onclick="napOpenEntry(${c.id}, ${s.id})" title="${napEsc(e.label + '. ' + (e.error || ''))}">błąd</button>${e.status === 'published' ? link('green', 'jest', 'Wpis jest w katalogu') : ''}${more}</div>`;
     if (e && e.status === 'published') return `<div class="nap-cell">${e.outdated.length ? link('orange', 'nieaktualne', 'Zmieniły się: ' + e.outdated.join(', ')) : link('green', 'jest', 'Otwórz wpis')}${more}</div>`;
+    const card = napCardMap[c.id + ':' + s.id];
+    if (card !== undefined) {
+        const title = 'Firma ma kartę w tym katalogu, zwykle z importu KRS, ale bez linku';
+        return `<div class="nap-card-free">${/^https:\/\//.test(card) ? `<a href="${napEsc(card)}" target="_blank" rel="noopener" class="badge bg-yellow-lt text-decoration-none" title="${title}">karta bez linku <i class="ti ti-external-link"></i></a>` : `<span class="badge bg-yellow-lt" title="${title}">karta bez linku</span>`}
+            ${s.enabled ? `<button class="btn btn-sm btn-ghost-primary" type="button" onclick="napOpenWizard(${c.id}, ${s.id})" aria-label="Przejmij i dodaj link: ${napEsc(c.name)}, ${napEsc(s.name)}">Przejmij i dodaj link</button>` : ''}</div>`;
+    }
     if (c.deleted || !s.enabled) return '<span class="text-secondary">-</span>';
     return `<button class="btn btn-sm btn-ghost-primary" type="button" onclick="napOpenWizard(${c.id}, ${s.id})" aria-label="Dodaj wpis: ${napEsc(c.name)}, ${napEsc(s.name)}"><i class="ti ti-plus me-1"></i>Dodaj${e && e.cell === 'szkic' ? ' <span class="text-secondary ms-1">(szkic)</span>' : ''}</button>`;
 }
@@ -7468,7 +7478,7 @@ function napRenderLinks() {
     const live = napLinks.entries.filter(e => e.status === 'published').length;
     const busy = napLinks.entries.filter(e => e.cell === 'w_trakcie').length;
     const bad = napLinks.entries.filter(e => e.cell === 'blad').length;
-    napEl('napLinksSummary').textContent = `Klientów: ${clients.length} z ${napLinks.clients.length}. Opublikowanych wpisów: ${live}` + (busy ? `, w trakcie: ${busy}` : '') + (bad ? `, z błędem: ${bad}` : '') + '.';
+    napEl('napLinksSummary').textContent = `Klientów: ${clients.length} z ${napLinks.clients.length}. Opublikowanych wpisów: ${live}` + (busy ? `, w trakcie: ${busy}` : '') + (bad ? `, z błędem: ${bad}` : '') + (napLinks.cards.length ? `, kart bez linku: ${napLinks.cards.length}` : '') + '.';
     napEl('napLinksBody').innerHTML = clients.length ? clients.map(c => {
         const own = napLinks.entries.filter(e => e.client_id === c.id);
         const outdated = own.filter(e => e.outdated.length).length;
@@ -7629,7 +7639,8 @@ async function napWizLoad(id) {
                 <div class="mt-2"><button class="btn btn-sm btn-outline-primary" type="button" onclick="napWizToClient(${id})">Otwórz dane klienta</button></div></div>`);
         }
         wiz.client = d.client;
-        wiz.entries = d.entries;
+        wiz.entries = d.entries.sort((a, b) => (b.card !== null) - (a.card !== null));   // karty do przejęcia na początku
+        wiz.cardsChecked = d.cards_checked;
         wiz.chosen = new Set([...wiz.chosen].filter(s => d.entries.some(e => e.site_id === s && napWizFree(e))));
         napWizRenderSites();
     } catch (e) { napAlert('napWizMsg', 'danger', napEsc(e.message)); }
@@ -7649,10 +7660,10 @@ function napWizRenderSites() {
             ${free.length ? `<label class="form-check mb-0 ms-auto"><input class="form-check-input" type="checkbox" id="napWizAll" onchange="napWizAll(this.checked)"><span class="form-check-label">Zaznacz wszystkie dostępne (${free.length})</span></label>` : ''}</div>
         <div class="list-group">${napWiz.entries.map(e => {
             const ok = napWizFree(e);
-            const note = !e.enabled ? 'katalog wyłączony' : e.in_flight ? 'w trakcie' : e.in_catalog ? 'klient ma już wpis' : e.description ? 'jest szkic opisu' : '';
+            const note = !e.enabled ? 'katalog wyłączony' : e.in_flight ? 'w trakcie' : e.in_catalog ? 'klient ma już wpis' : e.card !== null ? 'jest karta bez linku' : e.description ? 'jest szkic opisu' : '';
             return `<label class="list-group-item d-flex align-items-center gap-3 ${ok ? '' : 'disabled'}"><input class="form-check-input m-0" type="checkbox" value="${e.site_id}" ${napWiz.chosen.has(e.site_id) ? 'checked' : ''} ${ok ? '' : 'disabled'} onchange="napWizChoose(${e.site_id}, this.checked)">
-                <span>${napEsc(e.site_name)}<span class="d-block small text-secondary">${napEsc(e.domain)}</span></span>${note ? `<span class="badge bg-${e.in_catalog && !e.in_flight ? 'green' : 'secondary'}-lt ms-auto">${note}</span>` : ''}</label>`;
-        }).join('')}</div>${free.length ? '' : '<div class="text-secondary mt-2">Ten klient ma już wpisy we wszystkich dostępnych katalogach.</div>'}`;
+                <span>${napEsc(e.site_name)}<span class="d-block small text-secondary">${napEsc(e.domain)}</span>${ok && e.card !== null ? '<span class="d-block small">Karta zachowa swój adres. Dostanie link, nowy opis i dane klienta.</span>' : ''}</span>${note ? `<span class="badge bg-${e.in_catalog && !e.in_flight ? 'green' : ok && e.card !== null ? 'yellow' : 'secondary'}-lt ms-auto">${note}</span>` : ''}</label>`;
+        }).join('')}</div>${napWiz.cardsChecked ? '' : '<div class="small text-secondary mt-2">Baza katalogów nie odpowiada, więc nie wiadomo, czy firma ma już gdzieś kartę bez linku.</div>'}${free.length ? '' : '<div class="text-secondary mt-2">Ten klient ma już wpisy we wszystkich dostępnych katalogach.</div>'}`;
     napWizButtons();
 }
 
@@ -7854,7 +7865,7 @@ function napEntryRetry() {
 }
 
 function napEntryRemove() {
-    if (!confirm(`Usunąć wpis klienta ${napEntryClient.name} z katalogu ${napEntryCur.domain}? Strona wpisu zniknie razem z linkiem, a jej adres będzie zwracał kod 410.`)) return;
+    if (!confirm(`Usunąć wpis klienta ${napEntryClient.name} z katalogu ${napEntryCur.domain}? Strona wpisu zniknie razem z linkiem, a jej adres będzie zwracał kod 410.${napEntryCur.adopted ? '\n\nTa karta była w katalogu, zanim dodano link (zwykle z importu KRS). Zniknie cała i nie wróci do wersji z importu.' : ''}`)) return;
     return napEntryAct('napEntryRemove', { action: 'remove', items: [{ site_id: napEntryCur.site_id }] });
 }
 
