@@ -6849,3 +6849,528 @@ function importBulkJson(input) {
     };
     reader.readAsText(file);
 }
+
+// ══ NAP: katalogi firm i dane klientów (?page=nap) ═══════════
+let napSites = [];
+let napSort = { field: 'name', asc: true };
+let napAvailable = null;      // serwisy z bazy katalogów, których nie ma w panelu; null = baza niedostępna lub nie sprawdzona
+let napDbError = '';
+let napEditSiteId = null;
+let napClients = [];
+let napSelected = new Set();
+let napCurrent = null;        // klient otwarty w formularzu (odpowiedź api/nap-clients.php?id=)
+let napRejected = new Set();  // propozycje odrzucone w otwartym formularzu
+let napBulkCtl = null;
+let napImportFile = null;
+
+// esc() nie zamienia cudzysłowów, a tu wartości (np. nazwy firm) trafiają do atrybutów
+function napEsc(v) {
+    return String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function napEl(id) { return document.getElementById(id); }
+
+/** Odpowiedź z polem error zamienia na wyjątek (razem z resztą odpowiedzi w e.data). */
+async function napApi(url, body = null, opts = {}) {
+    const init = body instanceof FormData ? { method: 'POST', body }
+        : body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {};
+    const res = await fetch(url, { ...init, ...opts });
+    let data;
+    try { data = await res.json(); } catch (e) {
+        if (e.name === 'AbortError') throw e;
+        throw new Error('Serwer nie odpowiedział poprawnie (HTTP ' + res.status + ')');
+    }
+    if (data.error) { const err = new Error(data.error); err.data = data; throw err; }
+    return data;
+}
+
+function napAlert(id, type, html) { napEl(id).innerHTML = html ? `<div class="alert alert-${type} mb-3">${html}</div>` : ''; }
+
+function napInitPage() {
+    const states = { '': 'Wszystkie stany', ...NAP_META.states, propozycje: 'Z propozycją zmian' };
+    napEl('napStateChoice').innerHTML = Object.entries(states).map(([k, v]) => `<option value="${k}">${v}</option>`).join('');
+    napLoadSites().then(napSync);
+    napLoadClients();
+    document.querySelectorAll('#napTabs button').forEach(b => b.addEventListener('shown.bs.tab', () => history.replaceState(null, '', b.id === 'tab-nap-clients' ? '#klienci' : location.pathname + location.search)));
+    if (location.hash === '#klienci') new bootstrap.Tab(napEl('tab-nap-clients')).show();
+}
+
+// ── Katalogi ─────────────────────────────────────────────────
+async function napLoadSites() {
+    try {
+        const d = await napApi('api/nap-sites.php');
+        napSites = d.sites;
+        if (napEl('napEnvPath')) napEl('napEnvPath').value = d.env_path || '';
+        napRenderSites();
+    } catch (e) {
+        napEl('napSitesBody').innerHTML = `<tr><td colspan="6" class="text-center text-danger py-4">${napEsc(e.message)}</td></tr>`;
+    }
+}
+
+/** Liczby firm i nowe serwisy z bazy katalogów. Niedostępna baza nie przeszkadza w reszcie widoku. */
+async function napSync() {
+    const notice = napEl('napDbNotice');
+    try {
+        const d = await napApi('api/nap-sites.php', { action: 'sync' });
+        napAvailable = d.available;
+        napDbError = '';
+        notice.style.display = d.missing.length ? '' : 'none';
+        notice.textContent = d.missing.length ? 'Tych katalogów nie ma w bazie katalogów: ' + d.missing.join(', ') : '';
+        await napLoadSites();
+    } catch (e) {
+        napAvailable = null;
+        napDbError = e.message;
+        notice.style.display = '';
+        notice.textContent = e.message + ' Liczby firm mogą być nieaktualne, a dodawanie katalogów nie działa. Reszta zakładki działa normalnie.';
+    }
+    const badge = napEl('napNewCount');
+    badge.style.display = napAvailable && napAvailable.length ? '' : 'none';
+    badge.textContent = napAvailable ? napAvailable.length : '';
+}
+
+function napSortSites(field) {
+    napSort = { field, asc: napSort.field === field ? !napSort.asc : field === 'name' };
+    document.querySelectorAll('#napSitesTable th.sortable').forEach(th => {
+        th.querySelector('i').className = 'ti ' + (th.dataset.sort !== field ? 'ti-arrows-sort' : napSort.asc ? 'ti-chevron-up' : 'ti-chevron-down');
+    });
+    napRenderSites();
+}
+
+function napRenderSites() {
+    const q = napEl('napSiteSearch').value.toLowerCase().trim();
+    const client = napEl('napClientFilter').value;
+    const f = napSort.field;
+    const rows = napSites
+        .filter(s => !q || (s.name + ' ' + s.domain).toLowerCase().includes(q))
+        .filter(s => !client || !(s.linked_client_ids || '').split(',').includes(client))
+        .sort((a, b) => (f === 'name' ? a.name.localeCompare(b.name, 'pl') : (a[f] ?? -1) - (b[f] ?? -1)) * (napSort.asc ? 1 : -1));
+    if (!rows.length) {
+        napEl('napSitesBody').innerHTML = `<tr><td colspan="6" class="text-center text-secondary py-4">${napSites.length ? 'Żaden katalog nie pasuje do filtrów.' : 'Brak katalogów.'}</td></tr>`;
+        return;
+    }
+    napEl('napSitesBody').innerHTML = rows.map((s, i) => {
+        const ok = s.http_status >= 200 && s.http_status < 400;
+        const led = s.last_status_check
+            ? `<span class="status-led status-led-${ok ? 'ok' : 'error'}" title="HTTP ${s.http_status || 'brak odpowiedzi'}, sprawdzono ${napEsc(formatDateLocal(s.last_status_check))}"></span>`
+            : '<span class="status-led status-led-unknown" title="Nie sprawdzono"></span>';
+        return `<tr data-id="${s.id}" ${s.last_status_check && !ok ? 'class="table-danger"' : ''}>
+            <td class="text-secondary">${i + 1}</td>
+            <td><a href="https://${napEsc(s.domain)}/" target="_blank" rel="noopener" class="text-reset">${napEsc(s.name)}</a>${s.enabled ? '' : ' <span class="badge bg-secondary-lt">wyłączony</span>'}<div class="text-secondary small">${napEsc(s.domain)}</div></td>
+            <td class="text-secondary">${s.company_count ?? '<span title="Baza katalogów nie podała liczby firm">-</span>'}</td>
+            <td>${s.link_count}</td>
+            <td class="text-center" id="nap-http-${s.id}">${led}</td>
+            <td class="text-end">
+                <div class="dropdown">
+                    <button class="btn btn-sm btn-ghost-secondary" data-bs-toggle="dropdown" aria-expanded="false" data-bs-strategy="fixed" data-bs-boundary="viewport" title="Akcje"><i class="ti ti-dots-vertical"></i></button>
+                    <div class="dropdown-menu dropdown-menu-end">
+                        <a class="dropdown-item" href="https://${napEsc(s.domain)}/" target="_blank" rel="noopener"><i class="ti ti-external-link me-2"></i>Otwórz stronę</a>
+                        <button class="dropdown-item" type="button" onclick="napCheckSite(${s.id})"><i class="ti ti-refresh me-2"></i>Odśwież status</button>
+                        <button class="dropdown-item" type="button" onclick="napEditSite(${s.id})"><i class="ti ti-pencil me-2"></i>Edytuj</button>
+                        <div class="dropdown-divider"></div>
+                        <button class="dropdown-item text-danger" type="button" onclick="napDeleteSite(${s.id})"><i class="ti ti-trash me-2"></i>Usuń z panelu</button>
+                    </div>
+                </div>
+            </td>
+        </tr>`;
+    }).join('');
+}
+
+async function napCheckSite(id) {
+    const cell = napEl('nap-http-' + id);
+    if (cell) cell.innerHTML = '<i class="ti ti-refresh spin d-inline-block"></i>';
+    try {
+        const r = await napApi('api/nap-sites.php', { action: 'status', id });
+        Object.assign(napSites.find(s => s.id === id) || {}, r);
+    } catch (e) { showToast(napEsc(e.message), 'error'); }
+    napRenderSites();
+}
+
+async function napRefreshSites() {
+    const btn = napEl('napRefreshBtn');
+    btn.disabled = true;
+    await napSync();
+    await Promise.all(napSites.map(s => napCheckSite(s.id)));
+    btn.disabled = false;
+}
+
+function napSiteModal(title, adding) {
+    napEl('napSiteTitle').textContent = title;
+    napEl('napSitePickRow').style.display = adding ? '' : 'none';
+    napEl('napSiteNameRow').style.display = napEl('napSiteEnabledRow').style.display = adding ? 'none' : '';
+    if (napEl('napEnvRow')) napEl('napEnvRow').style.display = adding ? '' : 'none';
+    napAlert('napSiteMsg', '', '');
+    napShowSiteForm(true);
+    bootstrap.Modal.getOrCreateInstance(napEl('napSiteModal')).show();
+}
+
+function napShowSiteForm(show) {
+    napEl('napSiteForm').style.display = show ? '' : 'none';
+    napEl('napSiteSave').style.display = show ? '' : 'none';
+}
+
+async function napOpenAddSite() {
+    napEditSiteId = null;
+    napEl('napSiteStyle').value = '';
+    napSiteModal('Dodaj katalog', true);
+    await napFillAvailable();
+}
+
+async function napFillAvailable() {
+    napShowSiteForm(false);
+    napEl('napSiteMsg').innerHTML = '<div class="text-secondary"><span class="spinner-border spinner-border-sm me-2"></span>Sprawdzam bazę katalogów...</div>';
+    await napSync();
+    if (napAvailable === null) return napAlert('napSiteMsg', 'warning', napEsc(napDbError));
+    if (!napAvailable.length) return napAlert('napSiteMsg', 'info', 'Wszystkie serwisy z bazy katalogów są już w panelu. Nowy serwis pojawi się tutaj po pierwszym zbudowaniu w generatorze katalogów.');
+    napAlert('napSiteMsg', '', '');
+    napEl('napSitePick').innerHTML = napAvailable.map(s => `<option value="${napEsc(s.domain)}">${napEsc(s.name)} (${napEsc(s.domain)}${s.company_count !== null ? ', firm: ' + s.company_count : ''}${s.status && s.status !== 'live' ? ', status: ' + napEsc(s.status) : ''})</option>`).join('');
+    napShowSiteForm(true);
+}
+
+function napEditSite(id) {
+    const s = napSites.find(x => x.id === id);
+    if (!s) return;
+    napEditSiteId = id;
+    napEl('napSiteName').value = s.name;
+    napEl('napSiteStyle').value = s.style_profile;
+    napEl('napSiteEnabled').checked = !!s.enabled;
+    napSiteModal('Edytuj katalog ' + s.domain, false);
+}
+
+async function napSaveSite() {
+    const style_profile = napEl('napSiteStyle').value;
+    const body = napEditSiteId
+        ? { action: 'update', id: napEditSiteId, name: napEl('napSiteName').value, enabled: napEl('napSiteEnabled').checked, style_profile }
+        : { action: 'add', domain: napEl('napSitePick').value, style_profile };
+    const btn = napEl('napSiteSave');
+    btn.disabled = true;
+    try {
+        const r = await napApi('api/nap-sites.php', body);
+        bootstrap.Modal.getInstance(napEl('napSiteModal')).hide();
+        showToast(napEditSiteId ? 'Katalog zapisany' : 'Katalog dodany', 'success');
+        if (napEditSiteId) await napLoadSites();
+        else { await napSync(); napCheckSite(r.id); }
+    } catch (e) { napAlert('napSiteMsg', 'danger', napEsc(e.message)); }
+    btn.disabled = false;
+}
+
+async function napDeleteSite(id) {
+    const s = napSites.find(x => x.id === id);
+    if (!s || !confirm(`Usunąć katalog ${s.domain} z panelu? Sam serwis zostaje bez zmian i można go dodać ponownie.`)) return;
+    try {
+        await napApi('api/nap-sites.php', { action: 'delete', id });
+        await napSync();
+        if (napAvailable === null) await napLoadSites();
+    } catch (e) { showToast(napEsc(e.message), 'error'); }
+}
+
+async function napSaveEnvPath() {
+    try {
+        const r = await napApi('api/nap-sites.php', { action: 'env-path', path: napEl('napEnvPath').value });
+        napEl('napEnvPath').value = r.env_path;
+        await napFillAvailable();
+    } catch (e) { napAlert('napSiteMsg', 'danger', napEsc(e.message)); }
+}
+
+// ── Dane klientów: lista ─────────────────────────────────────
+function napStateBadge(state) {
+    const color = { brak: 'secondary', niepelne: 'orange', do_zatwierdzenia: 'blue', gotowe: 'green' }[state];
+    return `<span class="badge bg-${color}-lt">${napEsc(NAP_META.states[state])}</span>`;
+}
+
+async function napLoadClients() {
+    try {
+        napClients = (await napApi('api/nap-clients.php')).clients;
+        const sel = napEl('napClientFilter');
+        const cur = sel.value;
+        sel.innerHTML = '<option value="">Bez linku do...</option>' + napClients.map(c => `<option value="${c.id}">${napEsc(c.client_name)}</option>`).join('');
+        sel.value = cur;
+        napRenderClients();
+    } catch (e) {
+        napEl('napClientsBody').innerHTML = `<tr><td colspan="8" class="text-center text-danger py-4">${napEsc(e.message)}</td></tr>`;
+    }
+}
+
+function napVisibleClients() {
+    const q = napEl('napClientSearch').value.toLowerCase().trim();
+    const st = napEl('napStateChoice').value;
+    return napClients.filter(c => (!st || (st === 'propozycje' ? c.proposal_count > 0 : c.state === st))
+        && (!q || [c.client_name, c.domain, c.name, c.nip, c.city].join(' ').toLowerCase().includes(q)));
+}
+
+function napRenderClients() {
+    const counts = {};
+    napClients.forEach(c => { counts[c.state] = (counts[c.state] || 0) + 1; });
+    counts.propozycje = napClients.filter(c => c.proposal_count).length;
+    counts[''] = napClients.length;
+    [...napEl('napStateChoice').options].forEach(o => { o.textContent = o.textContent.replace(/ \(\d+\)$/, '') + ` (${counts[o.value] || 0})`; });
+
+    const rows = napVisibleClients();
+    napEl('napClientsBody').innerHTML = rows.length ? rows.map(c => `
+        <tr data-id="${c.id}">
+            <td><input type="checkbox" class="form-check-input m-0" ${napSelected.has(c.id) ? 'checked' : ''} onchange="napToggle(${c.id}, this.checked)" aria-label="Zaznacz ${napEsc(c.client_name)}"></td>
+            <td><a href="#" class="text-reset" onclick="napOpenClient(${c.id}); return false;">${napEsc(c.client_name)}</a>${c.domain !== c.client_name ? `<div class="text-secondary small">${napEsc(c.domain)}</div>` : ''}</td>
+            <td class="text-truncate" style="max-width:260px" title="${napEsc(c.name)}">${napEsc(c.name) || '<span class="text-secondary">-</span>'}</td>
+            <td>${napEsc(c.nip) || '<span class="text-secondary">-</span>'}</td>
+            <td>${napEsc(c.city) || '<span class="text-secondary">-</span>'}</td>
+            <td><span ${c.state === 'niepelne' ? `title="Brakuje: ${napEsc(c.missing.join(', '))}"` : ''}>${napStateBadge(c.state)}</span>${c.proposal_count ? ` <span class="badge bg-purple-lt" title="Różnice do przejrzenia w formularzu">propozycje: ${c.proposal_count}</span>` : ''}</td>
+            <td class="text-secondary small">${c.approved_at ? napEsc(c.approved_by_name) + ', ' + napEsc(formatDateLocal(c.approved_at)) : '-'}</td>
+            <td class="text-end"><button class="btn btn-sm btn-outline-primary" onclick="napOpenClient(${c.id})"><i class="ti ti-pencil me-1"></i>Dane</button></td>
+        </tr>`).join('') : `<tr><td colspan="8" class="text-center text-secondary py-4">${napClients.length ? 'Żaden klient nie pasuje do filtrów.' : 'Brak klientów. Dodaj ich w zakładce Linki.'}</td></tr>`;
+    napUpdateSelection();
+}
+
+function napToggle(id, on) { on ? napSelected.add(id) : napSelected.delete(id); napUpdateSelection(); }
+
+function napToggleAll(on) {
+    napVisibleClients().forEach(c => on ? napSelected.add(c.id) : napSelected.delete(c.id));
+    napRenderClients();
+}
+
+function napUpdateSelection() {
+    const visible = napVisibleClients();
+    napEl('napCheckAll').checked = visible.length > 0 && visible.every(c => napSelected.has(c.id));
+    napEl('napSelCount').textContent = napSelected.size;
+    napEl('napBulkBtn').disabled = !napSelected.size || !!napBulkCtl;
+}
+
+// ── Pobieranie dla wielu klientów: po jednym, z przeglądarki ──
+async function napBulkFetch() {
+    const queue = napClients.filter(c => napSelected.has(c.id));
+    if (!queue.length || napBulkCtl) return;
+    if (!confirm(`Pobrać dane ze stron klientów: ${queue.length}? Puste pola zostaną uzupełnione, różnice trafią do propozycji. Nie zamykaj tej karty przeglądarki do końca pobierania.`)) return;
+    napBulkCtl = new AbortController();
+    const signal = napBulkCtl.signal;
+    const log = napEl('napBulkLog');
+    log.innerHTML = '';
+    napEl('napBulkCard').style.display = napEl('napBulkStop').style.display = '';
+    napEl('napBulkClose').style.display = 'none';
+    napUpdateSelection();
+    let done = 0, failed = 0, fatal = '';
+    for (const c of queue) {
+        if (signal.aborted) break;
+        napEl('napBulkTitle').textContent = `Pobieram ${done + 1} z ${queue.length}: ${c.domain}`;
+        const line = document.createElement('div');
+        try {
+            const d = await napApi('api/nap-clients.php', { action: 'fetch', id: c.id }, { signal });
+            let text = napResultText(d.result);
+            // Numer KRS ze strony: od razu uzupełnij brakujące dane rejestrowe
+            if (!signal.aborted && d.data.krs) {
+                try { text += ' KRS: ' + napResultText((await napApi('api/nap-clients.php', { action: 'krs', id: c.id }, { signal })).result); }
+                catch (e) { if (e.name === 'AbortError') throw e; text += ' KRS: ' + e.message; }
+            }
+            line.textContent = `${c.domain}: ${text}`;
+            napSelected.delete(c.id);
+        } catch (e) {
+            if (e.name === 'AbortError') break;
+            failed++;
+            line.className = 'text-danger';
+            line.textContent = `${c.domain}: ${e.message}`;
+            if (/klucza Anthropic|Nie zalogowano/.test(e.message)) fatal = e.message;
+        }
+        log.appendChild(line);
+        log.scrollTop = log.scrollHeight;
+        done++;
+        napEl('napBulkBar').style.width = Math.round(done / queue.length * 100) + '%';
+        if (fatal) break;
+    }
+    napEl('napBulkTitle').textContent = `${signal.aborted || fatal ? 'Przerwano' : 'Zakończono'}. Sprawdzono: ${done} z ${queue.length}, błędów: ${failed}.` + (signal.aborted ? ' Rozpoczęty klient mógł się jeszcze zapisać.' : '');
+    napEl('napBulkStop').style.display = 'none';
+    napEl('napBulkClose').style.display = '';
+    napBulkCtl = null;
+    napLoadClients();
+}
+
+function napBulkAbort() { if (napBulkCtl) napBulkCtl.abort(); }
+
+function napResultText(r) {
+    const parts = [`uzupełniono pól: ${r.filled.length}`];
+    if (r.proposed.length) parts.push(`różnic do przejrzenia: ${r.proposed.length}`);
+    if (r.rejected && r.rejected.length) parts.push(`odrzucono bez pokrycia na stronie: ${r.rejected.length}`);
+    return parts.join(', ') + '.' + (r.warnings && r.warnings.length ? ' ' + r.warnings.join(' ') : '');
+}
+
+// ── Formularz klienta ────────────────────────────────────────
+async function napOpenClient(id) {
+    try {
+        napRejected = new Set();
+        napFillClient(await napApi('api/nap-clients.php?id=' + id));
+        napAlert('napClientMsg', '', '');
+        bootstrap.Modal.getOrCreateInstance(napEl('napClientModal')).show();
+    } catch (e) { showToast(napEsc(e.message), 'error'); }
+}
+
+function napSourceHtml(src) {
+    if (!src) return '';
+    const label = { www: 'ze strony', krs: 'z KRS', csv: 'z CSV', reczne: 'ręcznie' }[src.type] || src.type;
+    const url = /^https?:\/\//i.test(src.url || '') ? src.url : '';
+    return url ? `Źródło: <a href="${napEsc(url)}" target="_blank" rel="noopener noreferrer">${napEsc(src.type === 'krs' ? 'KRS' : url.replace(/^https?:\/\//, ''))}</a>` : 'Źródło: ' + napEsc(label + (src.by ? ' (' + src.by + ')' : ''));
+}
+
+function napFillClient(d) {
+    napCurrent = d;
+    napEl('napClientTitle').textContent = d.client.name;
+    napEl('napClientState').innerHTML = napStateBadge(d.state);
+    napEl('napClientInfo').textContent = d.state === 'gotowe' ? `Zatwierdził(a) ${d.approved_by_name}, ${formatDateLocal(d.approved_at)}`
+        : d.state === 'brak' ? '' : d.missing.length ? 'Do uzupełnienia: ' + d.missing.join(', ') : 'Dane kompletne, czekają na zatwierdzenie.';
+    const width = { name: 8, short_name: 4, legal_form: 3, nip: 3, regon: 3, krs: 3, street: 5, postal_code: 3, city: 4, voivodeship: 4, gmina: 4, powiat: 4, phone: 3, email: 5, pkd: 4, category: 4, target_url: 8, facts: 12 };
+    napEl('napClientFields').innerHTML = Object.entries(NAP_META.fields).map(([f, label]) => {
+        const v = d.data[f] || '';
+        const id = `id="nap-f-${f}" data-field="${f}"`;
+        let input;
+        if (f === 'voivodeship' || f === 'category') {
+            const opts = f === 'category' ? Object.entries(NAP_META.categories) : NAP_META.voivodeships.map(x => [x, x]);
+            input = `<select class="form-select" ${id} data-ss-init="1"><option value="">${f === 'category' ? 'Według PKD' : 'Wybierz'}</option>${opts.map(([k, t]) => `<option value="${napEsc(k)}" ${k === v ? 'selected' : ''}>${napEsc(t)}</option>`).join('')}</select>`;
+        } else if (f === 'facts') {
+            input = `<textarea class="form-control" ${id} rows="6" placeholder="Jeden fakt w wierszu. Z nich powstaną opisy w katalogach.">${napEsc(v)}</textarea>`;
+        } else {
+            input = `<input type="text" class="form-control" ${id} value="${napEsc(v)}" ${f === 'target_url' ? `placeholder="https://${napEsc(d.client.domain)}/"` : ''} autocomplete="off">`;
+        }
+        return `<div class="col-md-${width[f]}"><label class="form-label ${NAP_META.required.includes(f) ? 'required' : ''}" for="nap-f-${f}">${napEsc(label)}</label>${input}
+            <div class="invalid-feedback"></div><div class="form-hint text-truncate" id="nap-src-${f}">${v ? napSourceHtml(d.sources[f]) : ''}</div></div>`;
+    }).join('');
+    napRenderProposal();
+}
+
+function napFieldLabel(f, v) { return f === 'category' ? (NAP_META.categories[v] || v) : v; }
+
+function napRenderProposal() {
+    const p = napCurrent.proposal || {};
+    const fields = Object.entries(p.fields || {}).filter(([f]) => !napRejected.has(f));
+    let html = '';
+    if (fields.length) {
+        html += `<div class="card mb-3"><div class="card-header py-2"><strong>Propozycje zmian</strong><div class="ms-auto btn-list">
+            <button class="btn btn-sm btn-outline-primary" type="button" onclick="napTakeAll()">Przyjmij wszystkie</button></div></div>
+            <div class="table-responsive"><table class="table table-sm table-vcenter card-table mb-0"><thead><tr><th>Pole</th><th>Obecnie</th><th>Propozycja</th><th></th></tr></thead><tbody>` +
+            fields.map(([f, x]) => `<tr data-prop="${f}"><td>${napEsc(NAP_META.fields[f])}</td><td class="text-secondary" style="white-space:pre-line">${napEsc(napFieldLabel(f, napCurrent.data[f])) || '-'}</td>
+                <td style="white-space:pre-line">${napEsc(napFieldLabel(f, x.value))}<div class="small text-secondary">${napSourceHtml(x.source)}</div></td>
+                <td class="text-end text-nowrap"><button class="btn btn-sm btn-outline-primary" type="button" onclick="napTake('${f}')">Przyjmij</button> <button class="btn btn-sm btn-ghost-secondary" type="button" onclick="napReject('${f}')">Odrzuć</button></td></tr>`).join('') +
+            `</tbody></table></div><div class="card-footer py-2 small text-secondary">Przyjęte i odrzucone propozycje zapisują się razem z formularzem.</div></div>`;
+    }
+    const notes = [...(p.warnings || []), ...(p.rejected || []).map(r => `Odrzucono: ${NAP_META.fields[r.field] || r.field} „${r.value}”. ${r.reason}`)];
+    if (notes.length) html += `<div class="alert alert-warning mb-3"><div><strong>Uwagi z pobierania</strong><ul class="mb-0">${notes.map(n => `<li>${napEsc(n)}</li>`).join('')}</ul></div></div>`;
+    napEl('napProposal').innerHTML = html;
+}
+
+function napTake(f) {
+    const x = napCurrent.proposal.fields[f];
+    const el = napEl('nap-f-' + f);
+    el.value = x.value;
+    el.classList.remove('is-invalid');
+    napEl('nap-src-' + f).innerHTML = napSourceHtml(x.source);
+    const row = document.querySelector(`#napProposal tr[data-prop="${f}"] td:last-child`);
+    if (row) row.innerHTML = '<span class="text-success small"><i class="ti ti-check"></i> w formularzu</span>';
+}
+
+function napTakeAll() { Object.keys(napCurrent.proposal.fields).filter(f => !napRejected.has(f)).forEach(napTake); }
+
+function napReject(f) {
+    napRejected.add(f);
+    document.querySelector(`#napProposal tr[data-prop="${f}"]`)?.remove();
+}
+
+function napFormData() {
+    const data = {};
+    document.querySelectorAll('#napClientFields [data-field]').forEach(el => { data[el.dataset.field] = el.value; });
+    return data;
+}
+
+function napFormDirty() {
+    const data = napFormData();
+    return napRejected.size > 0 || Object.keys(data).some(f => data[f] !== (napCurrent.data[f] || ''));
+}
+
+function napBusy(btn, on) {
+    ['napFetchBtn', 'napKrsBtn', 'napSaveBtn', 'napApproveBtn'].forEach(id => { napEl(id).disabled = on; });
+    const icon = btn.querySelector('i');
+    if (icon) icon.classList.toggle('spin', on);
+}
+
+async function napSaveClient(approve) {
+    document.querySelectorAll('#napClientFields .is-invalid').forEach(el => el.classList.remove('is-invalid'));
+    const btn = napEl(approve ? 'napApproveBtn' : 'napSaveBtn');
+    napBusy(btn, true);
+    try {
+        await napApi('api/nap-clients.php', { action: 'save', id: napCurrent.client.id, version: napCurrent.version, data: napFormData(), approve, rejected: [...napRejected] });
+        bootstrap.Modal.getInstance(napEl('napClientModal')).hide();
+        showToast(approve ? 'Dane zatwierdzone' : 'Dane zapisane', 'success');
+        napLoadClients();
+    } catch (e) {
+        napAlert('napClientMsg', 'danger', napEsc(e.message));
+        Object.entries((e.data && e.data.errors) || {}).forEach(([f, msg]) => {
+            const el = napEl('nap-f-' + f);
+            if (!el) return;
+            el.classList.add('is-invalid');
+            el.parentNode.querySelector('.invalid-feedback').textContent = msg;
+        });
+        napEl('napClientMsg').scrollIntoView({ block: 'nearest' });
+    }
+    napBusy(btn, false);
+}
+
+/** Pobranie z zewnątrz zapisuje wynik na serwerze, więc niezapisane zmiany w formularzu by przepadły. */
+async function napExternal(btnId, body, wait) {
+    if (napFormDirty() && !confirm('Niezapisane zmiany w formularzu przepadną. Kontynuować?')) return;
+    const id = napCurrent.client.id;
+    const btn = napEl(btnId);
+    napBusy(btn, true);
+    napAlert('napClientMsg', 'info', wait);
+    try {
+        const d = await napApi('api/nap-clients.php', { ...body, id });
+        if (napCurrent.client.id === id) {
+            napRejected = new Set();
+            napFillClient(d);
+            napAlert('napClientMsg', 'success', napEsc('Gotowe, ' + napResultText({ ...d.result, warnings: [] })) + ' Sprawdź dane i zatwierdź.');
+        }
+        napLoadClients();
+    } catch (e) { if (napCurrent.client.id === id) napAlert('napClientMsg', 'danger', napEsc(e.message)); }
+    napBusy(btn, false);
+}
+
+function napFetchOne() { return napExternal('napFetchBtn', { action: 'fetch' }, 'Czytam stronę klienta. To może potrwać do minuty...'); }
+
+function napKrsOne() {
+    const krs = napEl('nap-f-krs').value.trim();
+    // Sam wpisany numer KRS nie jest zmianą do stracenia: idzie w żądaniu i wraca z danymi
+    if (krs) napCurrent.data.krs = krs;
+    return napExternal('napKrsBtn', { action: 'krs', krs }, 'Pobieram dane z KRS...');
+}
+
+// ── Import CSV ───────────────────────────────────────────────
+async function napImportSend(apply) {
+    const fd = new FormData();
+    fd.append('action', 'import');
+    fd.append('file', napImportFile);
+    if (apply) fd.append('apply', '1');
+    if (apply && napEl('napImportOverwrite').checked) fd.append('overwrite', '1');
+    return napApi('api/nap-clients.php', fd);
+}
+
+async function napImportPick(input) {
+    napImportFile = input.files[0];
+    input.value = '';
+    if (!napImportFile) return;
+    try {
+        const r = await napImportSend(false);
+        napEl('napImportOverwrite').checked = false;
+        napEl('napImportOverwriteRow').style.display = r.changed ? '' : 'none';
+        napEl('napImportApply').disabled = !(r.filled + r.changed);
+        napEl('napImportSummary').innerHTML = `<p>Klientów w pliku: <strong>${r.rows}</strong><br>Pustych pól do uzupełnienia: <strong>${r.filled}</strong><br>Pól różniących się od obecnych: <strong>${r.changed}</strong><br>Klientów bez zmian: <strong>${r.unchanged}</strong></p>
+            <p class="text-secondary mb-0">Zaimportowane dane trzeba potem zatwierdzić w formularzu klienta.</p>` +
+            (r.errors.length ? `<div class="alert alert-warning mt-3 mb-0"><div><strong>Problemy: ${r.errors.length}</strong><ul class="mb-0">${r.errors.map(e => `<li>${napEsc(e)}</li>`).join('')}</ul></div></div>` : '');
+        bootstrap.Modal.getOrCreateInstance(napEl('napImportModal')).show();
+    } catch (e) { showToast(napEsc(e.message), 'error'); }
+}
+
+async function napImportRun() {
+    const btn = napEl('napImportApply');
+    btn.disabled = true;
+    try {
+        const r = await napImportSend(true);
+        bootstrap.Modal.getInstance(napEl('napImportModal')).hide();
+        showToast(`Zaimportowano dane klientów: ${r.rows - r.unchanged}`, 'success');
+        napLoadClients();
+    } catch (e) { showToast(napEsc(e.message), 'error'); }
+    btn.disabled = false;
+}
+
+document.addEventListener('DOMContentLoaded', () => { if (napEl('napSitesBody')) napInitPage(); });

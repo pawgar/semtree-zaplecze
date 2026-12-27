@@ -45,6 +45,13 @@ if ($method === 'POST') {
         exit;
     }
 
+    // Ścieżkę pliku z dostępem do bazy katalogów zmienia tylko administrator (api/nap-sites.php)
+    if ($key === 'nap_env_path') {
+        http_response_code(403);
+        echo json_encode(['error' => 'Użyj zakładki NAP']);
+        exit;
+    }
+
     $stmt = $db->prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (:key, :value)');
     $stmt->bindValue(':key', $key, SQLITE3_TEXT);
     $stmt->bindValue(':value', $value, SQLITE3_TEXT);

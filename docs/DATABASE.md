@@ -161,6 +161,10 @@ Do połączenia z auto-publish użyj `LEFT JOIN auto_publish_queue apq ON apq.pu
 | wp_category_name | TEXT | display cache |
 | **UNIQUE(site_id, category_name)** | | |
 
+### `client_nap`, `nap_sites`, `nap_entries` — katalogi firm
+
+Opis w `docs/NAP.md`. `nap_entries.client_id` celowo nie ma klucza obcego: wpis w katalogu istnieje także po usunięciu klienta z panelu.
+
 ## Query patterns
 
 **Dedup po URL między publications a auto_publish_queue:**

@@ -136,6 +136,9 @@
                             <li class="nav-item <?= ($page ?? '') === 'auto-publish' ? 'active' : '' ?>">
                                 <a class="nav-link" href="index.php?page=auto-publish"><span class="nav-link-icon"><i class="ti ti-robot"></i></span><span class="nav-link-title">Auto publikacje</span></a>
                             </li>
+                            <li class="nav-item <?= ($page ?? '') === 'nap' ? 'active' : '' ?>">
+                                <a class="nav-link" href="index.php?page=nap"><span class="nav-link-icon"><i class="ti ti-address-book"></i></span><span class="nav-link-title">NAP</span></a>
+                            </li>
 <?php /* Użytkownicy + Ustawienia przeniesione do dropdownu usera w topbarze */ ?>
                         </ul>
                     </div>

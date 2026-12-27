@@ -153,6 +153,10 @@ switch ($page) {
         requireLogin();
         require __DIR__ . '/pages/auto-publish.php';
         break;
+    case 'nap':
+        requireLogin();
+        require __DIR__ . '/pages/nap.php';
+        break;
     case 'site-card':
         requireLogin();
         require __DIR__ . '/pages/site-card.php';

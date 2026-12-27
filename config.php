@@ -1,6 +1,6 @@
 <?php
 define('APP_NAME', 'Semtree Zaplecze');
-define('DB_PATH', __DIR__ . '/data/database.sqlite');
+defined('DB_PATH') || define('DB_PATH', __DIR__ . '/data/database.sqlite'); // testy podstawiają własną bazę
 define('SESSION_LIFETIME', 86400); // 24h
 
 // Default admin credentials (created on first run)

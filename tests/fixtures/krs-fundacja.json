@@ -1,0 +1,45 @@
+{
+    "odpis": {
+        "rodzaj": "Aktualny",
+        "naglowekA": {
+            "rejestr": "RejS",
+            "numerKRS": "0000030897"
+        },
+        "dane": {
+            "dzial1": {
+                "danePodmiotu": {
+                    "formaPrawna": "FUNDACJA",
+                    "identyfikatory": {
+                        "nip": "5213003700"
+                    },
+                    "nazwa": "FUNDACJA WIELKA ORKIESTRA ŚWIĄTECZNEJ POMOCY",
+                    "daneOWczesniejszejRejestracji": {
+                        "nazwaPoprzedniegoRejestru": "REJESTR FUNDACJI",
+                        "numerWPoprzednimRejestrze": "NR 3457",
+                        "sadProwadzacyRejestr": "SĄD REJONOWY DLA M. ST. WARSZAWY XVI WYDZIAŁ GOSPODARCZY-REJESTROWY"
+                    },
+                    "czyPosiadaStatusOPP": true
+                },
+                "siedzibaIAdres": {
+                    "siedziba": {
+                        "kraj": "POLSKA",
+                        "wojewodztwo": "MAZOWIECKIE",
+                        "powiat": "WARSZAWSKI",
+                        "gmina": "WARSZAWA-CENTRUM",
+                        "miejscowosc": "WARSZAWA"
+                    },
+                    "adres": {
+                        "ulica": "DOMINIKAŃSKA",
+                        "nrDomu": "19 C",
+                        "miejscowosc": "WARSZAWA",
+                        "kodPocztowy": "02-738",
+                        "poczta": "WARSZAWA",
+                        "kraj": "POLSKA"
+                    },
+                    "adresStronyInternetowej": "WWW.WOSP.ORG.PL",
+                    "adresDoDoreczenElektronicznychWpisanyDoBAE": "AE:PL-28547-16383-UFHUH-23"
+                }
+            }
+        }
+    }
+}

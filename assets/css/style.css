@@ -611,3 +611,10 @@ html[data-bs-theme="dark"] .session-timer.is-danger { color: #ff6b7a; }
     0%, 100% { opacity: 1; }
     50%      { opacity: 0.7; }
 }
+
+/* ═══ Menu główne na wąskich ekranach: pozycje zawijają się zamiast wypadać poza ekran ═══ */
+@media (min-width: 768px) and (max-width: 1099.98px) {
+    #navbar-menu .navbar { height: auto; }
+    #navbar-menu .navbar-nav { flex-wrap: wrap; }
+    #navbar-menu .navbar-nav .nav-link { min-height: 2.75rem; }
+}

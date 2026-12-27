@@ -404,4 +404,92 @@ function migrateSchema(SQLite3 $db): void {
         synced_at DATETIME,
         last_error TEXT
     )');
+
+    // ── NAP: wpisy klientów w katalogach firm (includes/nap.php, docs/NAP.md) ──
+    $db->exec('CREATE TABLE IF NOT EXISTS client_nap (
+        client_id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL DEFAULT "",
+        short_name TEXT NOT NULL DEFAULT "",
+        legal_form TEXT NOT NULL DEFAULT "",
+        nip TEXT NOT NULL DEFAULT "",
+        regon TEXT NOT NULL DEFAULT "",
+        krs TEXT NOT NULL DEFAULT "",
+        street TEXT NOT NULL DEFAULT "",
+        postal_code TEXT NOT NULL DEFAULT "",
+        city TEXT NOT NULL DEFAULT "",
+        voivodeship TEXT NOT NULL DEFAULT "",
+        gmina TEXT NOT NULL DEFAULT "",
+        powiat TEXT NOT NULL DEFAULT "",
+        phone TEXT NOT NULL DEFAULT "",
+        email TEXT NOT NULL DEFAULT "",
+        pkd TEXT NOT NULL DEFAULT "",
+        category TEXT NOT NULL DEFAULT "",
+        target_url TEXT NOT NULL DEFAULT "",
+        facts TEXT NOT NULL DEFAULT "",
+        sources TEXT NOT NULL DEFAULT "{}",
+        proposal TEXT DEFAULT NULL,
+        version INTEGER NOT NULL DEFAULT 1,
+        updated_by TEXT NOT NULL DEFAULT "",
+        approved_by INTEGER DEFAULT NULL,
+        approved_by_name TEXT NOT NULL DEFAULT "",
+        approved_at DATETIME DEFAULT NULL,
+        approved_hash TEXT DEFAULT NULL,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (client_id) REFERENCES clients(id) ON DELETE CASCADE
+    )');
+    $db->exec('CREATE TABLE IF NOT EXISTS nap_sites (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        domain TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        type TEXT NOT NULL DEFAULT "katalog",
+        enabled INTEGER NOT NULL DEFAULT 1,
+        style_profile TEXT NOT NULL DEFAULT "",
+        company_count INTEGER DEFAULT NULL,
+        http_status INTEGER NOT NULL DEFAULT 0,
+        last_status_check DATETIME DEFAULT NULL,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    )');
+    // Bez klucza obcego do clients: wpis w katalogu istnieje także po usunięciu klienta z panelu
+    $db->exec('CREATE TABLE IF NOT EXISTS nap_entries (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        client_id INTEGER NOT NULL,
+        nap_site_id INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT "draft",
+        description TEXT NOT NULL DEFAULT "",
+        anchor TEXT NOT NULL DEFAULT "",
+        target_url TEXT NOT NULL DEFAULT "",
+        nap_snapshot TEXT DEFAULT NULL,
+        job_id INTEGER DEFAULT NULL,
+        entry_url TEXT DEFAULT NULL,
+        error_message TEXT DEFAULT NULL,
+        check_result TEXT DEFAULT NULL,
+        checked_at DATETIME DEFAULT NULL,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        published_at DATETIME DEFAULT NULL,
+        UNIQUE(client_id, nap_site_id),
+        FOREIGN KEY (nap_site_id) REFERENCES nap_sites(id)
+    )');
+    $db->exec('CREATE INDEX IF NOT EXISTS idx_nap_entries_site ON nap_entries(nap_site_id, status)');
+
+    // Startowe katalogi: raz, żeby usunięty w panelu katalog nie wracał przy następnym żądaniu
+    if ($db->querySingle("SELECT value FROM settings WHERE key='nap_sites_seed_v1'") !== '1') {
+        $seed = [
+            'przekrojfirm.pl'          => ['Przekrój Firm', 'Rzeczowy przegląd działalności: zacznij od tego, czym firma się zajmuje, potem zakres usług i obszar działania. Zdania średniej długości, bez ocen.'],
+            'firmowypunkt.pl'          => ['Firmowy Punkt', 'Prosty i konkretny, od strony klienta: zacznij od potrzeby, z którą można przyjść do firmy, potem co firma oferuje i gdzie. Krótkie zdania.'],
+            'atlasbiznesowy.pl'        => ['Atlas Biznesowy', 'Opis od miejsca: zacznij od lokalizacji i zasięgu firmy, potem specjalizacja i wyróżniające ją fakty. Ton spokojny, informacyjny.'],
+            'indeksprzedsiebiorstw.pl' => ['Indeks Przedsiębiorstw', 'Formalny, encyklopedyczny: forma prawna i profil działalności na początku, potem oferta w porządku od ogółu do szczegółu. Bez zwrotów do czytelnika.'],
+            'wizytownikfirm.pl'        => ['Wizytownik Firm', 'Zwięzła wizytówka: jedno zdanie przedstawiające firmę, potem najważniejsze usługi i doświadczenie. Ton uprzejmy, bez haseł reklamowych.'],
+        ];
+        $stmt = $db->prepare('INSERT OR IGNORE INTO nap_sites (domain, name, style_profile) VALUES (:d, :n, :s)');
+        foreach ($seed as $domain => [$name, $style]) {
+            $stmt->bindValue(':d', $domain, SQLITE3_TEXT);
+            $stmt->bindValue(':n', $name, SQLITE3_TEXT);
+            $stmt->bindValue(':s', $style, SQLITE3_TEXT);
+            $stmt->execute();
+            $stmt->reset();
+        }
+        $db->exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('nap_sites_seed_v1', '1')");
+    }
 }
