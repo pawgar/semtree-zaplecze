@@ -621,11 +621,13 @@ html[data-bs-theme="dark"] .session-timer.is-danger { color: #ff6b7a; }
 
 /* ═══ NAP: tabela klient × katalog ═══ */
 .nap-links-wrap { max-height: 75vh; overflow: auto; }
+/* Tabler daje tabeli overflow: hidden, a wtedy sticky trzyma się tabeli zamiast przewijanego .nap-links-wrap */
+.nap-links-wrap > .table.nap-links { overflow: visible; }
 .nap-links th, .nap-links td { min-width: 118px; }
 .nap-links thead th { position: sticky; top: 0; z-index: 2; background: var(--tblr-bg-surface); }
 .nap-links th:first-child, .nap-links td:first-child {
     position: sticky; left: 0; z-index: 1; min-width: 190px; max-width: 260px;
-    background: var(--tblr-bg-surface); border-right: 1px solid var(--tblr-border-color);
+    background: var(--tblr-bg-surface); box-shadow: inset -1px 0 var(--tblr-border-color);
 }
 .nap-links thead th:first-child { z-index: 3; }
 .nap-links .nap-head { max-width: 130px; overflow: hidden; text-overflow: ellipsis; }
@@ -633,6 +635,6 @@ html[data-bs-theme="dark"] .session-timer.is-danger { color: #ff6b7a; }
 .nap-links .nap-card-free { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
 .nap-issues { margin: 0; padding-left: 1.1rem; }
 @media (max-width: 767.98px) {
-    .nap-links th:first-child, .nap-links td:first-child { min-width: 128px; max-width: 128px; white-space: normal; overflow-wrap: anywhere; }
+    .nap-links th:first-child, .nap-links td:first-child { min-width: 146px; max-width: 146px; white-space: normal; overflow-wrap: anywhere; }
     .nap-links td:first-child .badge { max-width: 100%; white-space: normal; text-align: left; }
 }
