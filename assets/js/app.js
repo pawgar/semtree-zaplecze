@@ -5469,9 +5469,18 @@ async function clearApQueue(status) {
 }
 
 // ── Category Mapping Modal ──────────────────────────────────
+// Osobny stan okna mapowania: nie dzielimy go z oknem kolejki (apCurrentSiteId).
+// apCatSiteId jest ustawiane dopiero, gdy wiersze TEJ domeny są wyrenderowane, więc
+// zapis kliknięty w trakcie ładowania nie wyśle wierszy poprzedniej domeny.
+let apCatSiteId = null;
+let apCatReqId = 0;
+
 async function showApCategoryMap(siteId, siteName) {
-    apCurrentSiteId = siteId;
+    const reqId = ++apCatReqId;
+    apCatSiteId = null;
     document.getElementById('apCatSiteName').textContent = siteName;
+    document.getElementById('apCatBody').innerHTML = '';
+    document.getElementById('apCatLoading').innerHTML = '<div class="spinner-border spinner-border-sm"></div> Ładowanie...';
     document.getElementById('apCatLoading').style.display = '';
     document.getElementById('apCatContent').style.display = 'none';
 
@@ -5485,6 +5494,7 @@ async function showApCategoryMap(siteId, siteName) {
             fetch(`api/wp-data.php?site_id=${siteId}&type=categories`).then(r => r.json()),
         ]);
 
+        if (reqId !== apCatReqId) return; // otwarto już okno innej domeny
         if (mapData.error) throw new Error(mapData.error);
 
         const mappings = mapData.mappings || [];
@@ -5517,19 +5527,25 @@ async function showApCategoryMap(siteId, siteName) {
             }).join('');
         }
 
+        apCatSiteId = siteId;
         document.getElementById('apCatLoading').style.display = 'none';
         document.getElementById('apCatContent').style.display = '';
     } catch (e) {
+        if (reqId !== apCatReqId) return;
         document.getElementById('apCatLoading').innerHTML = `<span class="text-danger">${e.message}</span>`;
     }
 }
 
 async function saveApCategoryMap() {
-    if (!apCurrentSiteId) return;
+    if (!apCatSiteId) {
+        showToast('Poczekaj, aż kategorie się załadują', 'warning');
+        return;
+    }
+    const siteId = apCatSiteId;
 
     const selects = document.querySelectorAll('.ap-cat-select');
     const mappings = [];
-    const wpCats = apWpCategories[apCurrentSiteId] || [];
+    const wpCats = apWpCategories[siteId] || [];
 
     selects.forEach(sel => {
         const catName = sel.dataset.catName;
@@ -5551,7 +5567,7 @@ async function saveApCategoryMap() {
 
     try {
         const data = await api('POST', 'api/auto-publish.php?action=save-category-map', {
-            site_id: apCurrentSiteId,
+            site_id: siteId,
             mappings: mappings,
         });
         if (data.error) throw new Error(data.error);
